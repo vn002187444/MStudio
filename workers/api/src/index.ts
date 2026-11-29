@@ -105,6 +105,7 @@ import {
   validateUpdateSourceAllowStatus,
   validateUpdateSource,
 } from "./validate.ts";
+import { registerAutoSeoPartnerRoutes } from "./autoseo.ts";
 
 export class ApiError extends Error {
   readonly code: string;
@@ -269,6 +270,9 @@ app.get("/", (c) => {
     },
   );
 });
+
+// AutoSEO Partner Protocol (UAPP) routes
+registerAutoSeoPartnerRoutes(app);
 
 app.get("/healthz", (c) =>
   c.json({
