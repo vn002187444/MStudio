@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { synthesizeArticle } from "./synthesizer.js";
+import { mirrorImageToS3 } from "./s3-mirror.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
@@ -328,7 +329,10 @@ export async function runIngest(options = {}) {
         }
         const canonicalUrl = `https://mstudio.minds.io.vn/bai-viet/${finalSlug}`;
         const fallbackImg = CATEGORY_FALLBACK_IMAGES[categorySlug] || CATEGORY_FALLBACK_IMAGES["thoi-su"];
-        const heroImage = item.imageUrl || fallbackImg;
+        let heroImage = item.imageUrl || fallbackImg;
+        if (item.imageUrl) {
+          heroImage = await mirrorImageToS3(item.imageUrl);
+        }
 
         insertStoryStmt.run(storyId, finalTitle, finalSummary, nowIso, nowIso);
         insertArticleStmt.run(

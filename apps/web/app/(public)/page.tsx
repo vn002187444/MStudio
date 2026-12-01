@@ -60,8 +60,8 @@ async function fetchCategory(category: string, limit = 4): Promise<PublishedArti
 
 export default async function PublicHomePage() {
   try {
-    // Consolidate into a single batched fetch (18 items keeps initial HTML/RSC compact and fast)
-    const latestData = await fetchLatest(18);
+    // Consolidate into a single batched fetch (16 items keeps initial HTML/RSC compact and fast)
+    const latestData = await fetchLatest(16);
     const articles = Array.isArray(latestData?.rows) ? latestData.rows : [];
 
     const techArticles = articles.filter(a => a.categorySlug === "cong-nghe" || a.categorySlug === "ai-channel");
@@ -126,10 +126,10 @@ export default async function PublicHomePage() {
 
       {/* ── 3. Content Section ── */}
       <div className="relative pt-8 pb-28 overflow-hidden">
-        {/* Ambient Glows */}
-        <AmbientGlow color="rgba(37,99,235,0.15)" size={600} className="-top-40 -left-40 pointer-events-none" />
-        <AmbientGlow color="rgba(6,182,212,0.12)" size={500} className="top-1/3 -right-40 pointer-events-none" />
-        <AmbientGlow color="rgba(168,85,247,0.12)" size={550} className="top-2/3 -left-40 pointer-events-none" />
+        {/* Ambient Glows (desktop only to keep mobile compositor fast) */}
+        <AmbientGlow color="rgba(37,99,235,0.15)" size={600} className="hidden md:block -top-40 -left-40 pointer-events-none" />
+        <AmbientGlow color="rgba(6,182,212,0.12)" size={500} className="hidden md:block top-1/3 -right-40 pointer-events-none" />
+        <AmbientGlow color="rgba(168,85,247,0.12)" size={550} className="hidden md:block top-2/3 -left-40 pointer-events-none" />
 
         <div className="container-content w-full relative z-10 space-y-12">
           

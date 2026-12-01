@@ -1272,6 +1272,14 @@ h1 {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }
+  .animate-ticker-60fps {
+    animation: none !important;
+    will-change: auto !important;
+  }
+  .animate-ping,
+  .animate-pulse {
+    animation: none !important;
+  }
 }
 
 /* ── Light Mode Solar Glassmorphism Global Overrides ── */

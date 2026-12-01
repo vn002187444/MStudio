@@ -312,8 +312,8 @@ export function BentoMarketStrip({
         </div>
       </div>
 
-      {/* 60 FPS Continuous Marquee Strip */}
-      <div className="relative w-full overflow-hidden [contain:layout_style_paint] [content-visibility:auto]">
+      {/* 60 FPS Continuous Marquee Strip (native swipe on mobile) */}
+      <div className="relative w-full overflow-x-auto md:overflow-hidden no-scrollbar [contain:layout_style_paint] [content-visibility:auto]">
         <div className="animate-ticker-60fps flex gap-3 py-1">
           {marqueeList.map((t, idx) => (
             <div
