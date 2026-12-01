@@ -1,8 +1,5 @@
-"use client";
-
-import React, { memo } from "react";
 import type { PublishedArticleRecord } from "../../lib/contracts";
-import { TiltCard, GlassBadge, AmbientGlow } from "@mstudio/ui";
+import { GlassBadge, AmbientGlow } from "@mstudio/ui";
 import {
   CATEGORY_NAMES,
   CATEGORY_FALLBACK_IMAGES,
@@ -11,6 +8,7 @@ import {
   getArticleImageUrl,
   stripHtml,
 } from "../../lib/format";
+import { ArticleImage } from "./article-image";
 
 export {
   CATEGORY_NAMES,
@@ -21,7 +19,7 @@ export {
   stripHtml,
 };
 
-export const LeadStoryCard = memo(function LeadStoryCard({
+export function LeadStoryCard({
   article,
   layout = "auto",
   className = "",
@@ -35,12 +33,10 @@ export const LeadStoryCard = memo(function LeadStoryCard({
   const isVertical = layout === "vertical";
 
   return (
-    <TiltCard
-      maxAngle={3}
-      scale={1.01}
-      className={`w-full h-full bg-slate-900/95 rounded-[var(--bento-radius-outer)] overflow-hidden shadow-2xl flex ${
+    <div
+      className={`relative w-full h-full bg-slate-900/95 rounded-[var(--bento-radius-outer)] overflow-hidden shadow-2xl flex ${
         isVertical ? "flex-col" : "flex-col md:flex-row"
-      } group border border-white/15 ${className}`}
+      } group border border-white/15 transition-transform duration-300 hover:-translate-y-0.5 ${className}`}
     >
       {/* Visual Side */}
       <div
@@ -54,19 +50,12 @@ export const LeadStoryCard = memo(function LeadStoryCard({
           color="rgba(37,99,235,0.4)"
           className="opacity-0 group-hover:opacity-100 transition-opacity duration-700"
         />
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={getArticleImageUrl(article)}
+        <ArticleImage
+          src={getArticleImageUrl(article, 800)}
+          fallbackSrc={getFallbackImageUrl(article.categorySlug)}
           alt=""
+          loading="lazy"
           className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-all duration-700 group-hover:scale-105"
-          fetchPriority="high"
-          decoding="async"
-          onError={(e) => {
-            const fallback = getFallbackImageUrl(article.categorySlug);
-            if (e.currentTarget.src !== fallback) {
-              e.currentTarget.src = fallback;
-            }
-          }}
         />
 
         {/* Top Badges */}
@@ -136,11 +125,11 @@ export const LeadStoryCard = memo(function LeadStoryCard({
           )}
         </div>
       </div>
-    </TiltCard>
+    </div>
   );
-});
+}
 
-export const CompactNewsCard = memo(function CompactNewsCard({
+export function CompactNewsCard({
   article,
   showThumbnail = true,
 }: {
@@ -184,46 +173,34 @@ export const CompactNewsCard = memo(function CompactNewsCard({
 
       {showThumbnail && (
         <a href={url} tabIndex={-1} aria-hidden="true" className="relative w-24 h-24 sm:w-28 sm:h-28 shrink-0 overflow-hidden rounded-xl bg-slate-800 border border-white/10 block group-hover:shadow-lg transition-shadow">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={getArticleImageUrl(article)}
+          <ArticleImage
+            src={getArticleImageUrl(article, 320)}
+            fallbackSrc={getFallbackImageUrl(article.categorySlug)}
             alt=""
+            width={112}
+            height={112}
             loading="lazy"
-            decoding="async"
             className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-            onError={(e) => {
-              const fallback = getFallbackImageUrl(article.categorySlug);
-              if (e.currentTarget.src !== fallback) {
-                e.currentTarget.src = fallback;
-              }
-            }}
           />
         </a>
       )}
     </article>
   );
-});
+}
 
-export const FeaturedCard = memo(function FeaturedCard({ article }: { article: PublishedArticleRecord }) {
+export function FeaturedCard({ article }: { article: PublishedArticleRecord }) {
   const url = `/bai-viet/${article.slug || article.id}`;
   const categoryLabel = (article.categorySlug && CATEGORY_NAMES[article.categorySlug]) || "Tin tức";
 
   return (
-    <TiltCard maxAngle={4} scale={1.03} className="flex flex-col h-full bg-slate-900/90 rounded-[var(--bento-radius-outer)] border border-white/10 shadow-xl overflow-hidden group">
+    <div className="relative flex flex-col h-full bg-slate-900/90 rounded-[var(--bento-radius-outer)] border border-white/10 shadow-xl overflow-hidden group transition-transform duration-300 hover:-translate-y-0.5">
       <a href={url} tabIndex={-1} aria-hidden="true" className="relative w-full aspect-[16/10] overflow-hidden bg-slate-800 block border-b border-white/10">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={getArticleImageUrl(article)}
+        <ArticleImage
+          src={getArticleImageUrl(article, 600)}
+          fallbackSrc={getFallbackImageUrl(article.categorySlug)}
           alt=""
           loading="lazy"
-          decoding="async"
           className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105 opacity-90 group-hover:opacity-100"
-          onError={(e) => {
-            const fallback = getFallbackImageUrl(article.categorySlug);
-            if (e.currentTarget.src !== fallback) {
-              e.currentTarget.src = fallback;
-            }
-          }}
         />
         {article.isBreaking && (
           <div className="absolute top-3 left-3">
@@ -254,9 +231,9 @@ export const FeaturedCard = memo(function FeaturedCard({ article }: { article: P
           {article.isTrending && <span className="text-amber-300 font-bold">🔥 Thịnh hành</span>}
         </div>
       </div>
-    </TiltCard>
+    </div>
   );
-});
+}
 
 export function getCategoryBadgeClass(slug?: string) {
   return "bg-cyan-950/70 text-cyan-300 border-cyan-500/40";

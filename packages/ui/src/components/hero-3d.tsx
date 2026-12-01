@@ -8,18 +8,21 @@ export const Hero3D = ({ className }: { className?: string }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Defer canvas activation so initial paint (FCP, LCP) and hydration are 100% unblocked
+  // Defer canvas activation & desktop media check until browser idle so initial hydration has zero forced reflow
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    if (window.innerWidth < 768 || window.matchMedia("(pointer: coarse)").matches) return;
 
-    let timer: ReturnType<typeof setTimeout>;
+    const scheduleCheck = () => {
+      if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      if (window.matchMedia("(max-width: 767px)").matches || window.matchMedia("(pointer: coarse)").matches) return;
+      setActive(true);
+    };
+
     if (typeof requestIdleCallback !== "undefined") {
-      const idle = requestIdleCallback(() => setActive(true), { timeout: 2000 });
+      const idle = requestIdleCallback(scheduleCheck, { timeout: 2500 });
       return () => cancelIdleCallback(idle);
     } else {
-      timer = setTimeout(() => setActive(true), 1500);
+      const timer = setTimeout(scheduleCheck, 2000);
       return () => clearTimeout(timer);
     }
   }, []);
@@ -33,10 +36,8 @@ export const Hero3D = ({ className }: { className?: string }) => {
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    let width = container.clientWidth;
-    let height = container.clientHeight;
-    canvas.width = width;
-    canvas.height = height;
+    let width = 0;
+    let height = 0;
 
     let particles: { x: number; y: number; baseX: number; baseY: number; phaseX: number; phaseY: number; size: number }[] = [];
     let spacing = 40;
@@ -44,6 +45,7 @@ export const Hero3D = ({ className }: { className?: string }) => {
 
     const initParticles = () => {
       particles = [];
+      if (width <= 0 || height <= 0) return;
       for (let x = 0; x < width; x += spacing) {
         for (let y = 0; y < height; y += spacing) {
           particles.push({
@@ -69,10 +71,8 @@ export const Hero3D = ({ className }: { className?: string }) => {
       }
     };
 
-    initParticles();
-
-    let mouseX = width / 2;
-    let mouseY = height / 2;
+    let mouseX = 0;
+    let mouseY = 0;
     let isIntersecting = true;
 
     const handlePointerMove = (e: PointerEvent) => {
@@ -94,6 +94,8 @@ export const Hero3D = ({ className }: { className?: string }) => {
       if (w === 0 || h === 0) return;
       width = w;
       height = h;
+      mouseX = w / 2;
+      mouseY = h / 2;
       canvas.width = w;
       canvas.height = h;
       initParticles();

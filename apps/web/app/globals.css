@@ -35,9 +35,7 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
-h1,
-h2,
-h3 {
+h1 {
   text-wrap: balance;
 }
 
@@ -1268,7 +1266,9 @@ h3 {
   .stream-side-card,
   .bento-col-3,
   .bento-col-4,
-  .bento-col-8 {
+  .bento-col-8,
+  .glass-shell,
+  [class*="backdrop-blur"] {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
   }

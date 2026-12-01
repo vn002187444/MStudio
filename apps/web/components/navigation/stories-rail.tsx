@@ -1,8 +1,8 @@
-"use client";
-
 import React from "react";
 import type { PublishedArticleRecord } from "../../lib/contracts";
 import { cleanText } from "@mstudio/ui";
+import { getArticleImageUrl, getFallbackImageUrl } from "../../lib/format";
+import { ArticleImage } from "../article/article-image";
 
 export interface StoriesRailProps {
   articles: PublishedArticleRecord[];
@@ -18,7 +18,7 @@ export function StoriesRail({ articles, className = "" }: StoriesRailProps) {
       className={`w-full overflow-x-auto no-scrollbar py-3 px-4 ${className}`}
     >
       <div className="flex items-center gap-4 min-w-max">
-        {articles.slice(0, 10).map((art, idx) => {
+        {articles.slice(0, 6).map((art, idx) => {
           const isHot = art.isBreaking || idx === 0;
           return (
             <a
@@ -35,11 +35,14 @@ export function StoriesRail({ articles, className = "" }: StoriesRailProps) {
               >
                 <div className="h-full w-full overflow-hidden rounded-full border-2 border-slate-950 bg-slate-800">
                   {art.heroImageUrl ? (
-                    <img decoding="async"
-                      src={art.heroImageUrl}
-                      alt={art.title}
-                      className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
+                    <ArticleImage
+                      src={getArticleImageUrl(art, 160)}
+                      fallbackSrc={getFallbackImageUrl(art.categorySlug)}
+                      alt={cleanText(art.title)}
+                      width={64}
+                      height={64}
                       loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-110"
                     />
                   ) : (
                     <div className="flex h-full w-full items-center justify-center bg-slate-900 text-xs font-bold text-cyan-400">

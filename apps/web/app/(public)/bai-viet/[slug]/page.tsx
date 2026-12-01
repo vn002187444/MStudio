@@ -4,7 +4,7 @@ import { notFound, redirect, RedirectType } from "next/navigation";
 import { fetchApi } from "../../../../lib/api";
 import { newsArticleJsonLd, siteOrigin } from "../../../../lib/seo";
 import { ArticleHero } from "../../../../components/article/article-hero";
-import { CATEGORY_FALLBACK_IMAGES } from "../../../../components/article/news-card";
+import { CATEGORY_FALLBACK_IMAGES, getArticleImageUrl } from "../../../../lib/format";
 import { cleanText, BentoGrid, BentoCard, AmbientGlow } from "@mstudio/ui";
 import {
   extractHeadings,
@@ -481,7 +481,7 @@ export default async function ArticlePage({
                   <VideoEmbed url={article.videoUrl} />
                 ) : (
                   <ArticleHero
-                    imageUrl={article.heroImageUrl || (CATEGORY_FALLBACK_IMAGES[article.categorySlug || "thoi-su"] ?? CATEGORY_FALLBACK_IMAGES["thoi-su"])}
+                    imageUrl={getArticleImageUrl(article, 1200)}
                     alt={article.title}
                     seed={article.slug || article.id}
                     priority={true}

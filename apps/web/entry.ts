@@ -17,11 +17,8 @@ export default {
       });
     }
 
-    const response = await (vinextHandler as any).fetch(request, env, ctx);
-
-    // Cache-Control Edge Header for public pages to ensure sub-50ms TTFB
-    if (
-      response.status === 200 &&
+    const isPublicCacheable =
+      request.method === "GET" &&
       (url.pathname === "/" ||
         url.pathname.startsWith("/bai-viet/") ||
         url.pathname.startsWith("/chuyen-muc/") ||
@@ -33,18 +30,39 @@ export default {
         url.pathname.startsWith("/the-gioi") ||
         url.pathname.startsWith("/doi-song") ||
         url.pathname.startsWith("/giai-tri") ||
-        url.pathname.startsWith("/ai-channel"))
-    ) {
+        url.pathname.startsWith("/ai-channel"));
+
+    const edgeCache =
+      isPublicCacheable && typeof caches !== "undefined"
+        ? (caches as unknown as { default?: Cache }).default
+        : undefined;
+    const cacheKey = edgeCache ? new Request(url.toString(), { method: "GET" }) : undefined;
+
+    if (edgeCache && cacheKey) {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        return cached;
+      }
+    }
+
+    const response = await (vinextHandler as any).fetch(request, env, ctx);
+
+    // Cache-Control Edge Header for public pages to ensure sub-50ms TTFB
+    if (response.status === 200 && isPublicCacheable) {
       const headers = new Headers(response.headers);
       headers.set(
         "Cache-Control",
         "public, max-age=60, s-maxage=180, stale-while-revalidate=600"
       );
-      return new Response(response.body, {
+      const cachedResponse = new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
         headers,
       });
+      if (edgeCache && cacheKey && !headers.has("set-cookie")) {
+        ctx?.waitUntil?.(edgeCache.put(cacheKey, cachedResponse.clone()));
+      }
+      return cachedResponse;
     }
 
     return response;

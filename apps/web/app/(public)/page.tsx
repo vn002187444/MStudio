@@ -60,8 +60,8 @@ async function fetchCategory(category: string, limit = 4): Promise<PublishedArti
 
 export default async function PublicHomePage() {
   try {
-    // Consolidate into a single batched fetch to eliminate subrequest latency and slash TTFB
-    const latestData = await fetchLatest(36);
+    // Consolidate into a single batched fetch (18 items keeps initial HTML/RSC compact and fast)
+    const latestData = await fetchLatest(18);
     const articles = Array.isArray(latestData?.rows) ? latestData.rows : [];
 
     const techArticles = articles.filter(a => a.categorySlug === "cong-nghe" || a.categorySlug === "ai-channel");
@@ -88,10 +88,10 @@ export default async function PublicHomePage() {
             <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
             Ấn Phẩm Thế Hệ Mới 2026
           </div>
-          <h2 className="text-3xl md:text-5xl font-black tracking-tight text-white mb-3 drop-shadow-2xl">
+          <h2 className="text-3xl md:text-5xl font-black tracking-tight text-white mb-3">
             Tương Lai Của Tin Tức
           </h2>
-          <p className="text-sm md:text-base text-slate-200 max-w-2xl font-medium drop-shadow-lg leading-relaxed">
+          <p className="text-sm md:text-base text-slate-200 max-w-2xl font-medium leading-relaxed">
             Nền tảng báo chí evidence-first. Khám phá sự thật qua lăng kính trí tuệ nhân tạo và đối chiếu đa nguồn thời gian thực.
           </p>
         </div>
@@ -139,7 +139,7 @@ export default async function PublicHomePage() {
           </div>
 
           {/* ── 4. Master 3-Column Bento Grid Trên PC (Bố Cục 3 Cột Chuẩn: 3 - 6 - 3 cols) ── */}
-          <section aria-label="Khu vực tin chính" >
+          <section className="cv-auto" aria-label="Khu vực tin chính" >
             <div className="bento-grid-363 items-stretch">
               
               {/* ── Cột 1 (Trái: 3 cols / 25%): Tin nhanh 24/7, AI Benchmark mini ── */}
@@ -457,9 +457,17 @@ export default async function PublicHomePage() {
             <div className="bento-grid-363 items-start">
               {/* Main Stream (8 cols) */}
               <div className="bento-col-8 stream-main-card bg-slate-900/90 backdrop-blur-lg border border-white/10 p-6 rounded-3xl shadow-xl">
+                {mainStream.length > 0 && (
+                  <div className="divide-y divide-white/10">
+                    {mainStream.map((article) => (
+                      <CompactNewsCard key={article.id} article={article} />
+                    ))}
+                  </div>
+                )}
                 <HomeStreamClient
-                  initialArticles={mainStream}
+                  initialArticles={[]}
                   initialCursor={latestData.nextCursor}
+                  hasInitialServerItems={mainStream.length > 0}
                 />
               </div>
 

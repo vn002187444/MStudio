@@ -36,24 +36,11 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover" />
 
         {/* Preconnect & DNS-Prefetch for Core Origins */}
-        <link rel="preconnect" href="https://api-mstudio.minds.io.vn" />
-        <link rel="dns-prefetch" href="https://api-mstudio.minds.io.vn" />
         <link rel="preconnect" href="https://api.mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://api.mstudio.minds.io.vn" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link rel="preconnect" href="https://api-mstudio.minds.io.vn" />
+        <link rel="dns-prefetch" href="https://api-mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://images.unsplash.com" />
-
-        {/* Inter font — optimized subset with font-display: optional to eliminate FOUT & re-layout LCP delay */}
-        <link
-          rel="preload"
-          as="style"
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=optional&subset=latin,vietnamese"
-        />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=optional&subset=latin,vietnamese"
-        />
 
         {/* Speculation Rules API for Instant Route Navigation (0ms click latency) */}
         <script

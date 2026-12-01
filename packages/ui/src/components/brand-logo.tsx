@@ -52,12 +52,6 @@ export function BrandMonogram({
           <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.85" />
           <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.9" />
         </linearGradient>
-
-        {/* Specular Edge Filter */}
-        <filter id="sapphire-glow" x="-20%" y="-20%" width="140%" height="140%">
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feComposite in="SourceGraphic" in2="blur" operator="over" />
-        </filter>
       </defs>
 
       {/* Squircle Chassis with Specular Rim */}
@@ -85,7 +79,7 @@ export function BrandMonogram({
       />
 
       {/* Geometric Faceted Monogram M */}
-      <g filter="url(#sapphire-glow)">
+      <g>
         {/* Left Wing Facet */}
         <path
           d="M24 74 V30 L40 46 V74 Z"

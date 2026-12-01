@@ -59,9 +59,9 @@ export function ThemeSwitcher({ className = "" }: { className?: string }) {
     return (
       <div
         aria-hidden="true"
-        className={`theme-switcher-pill inline-flex items-center justify-center h-[32px] w-[190px] sm:w-[210px] rounded-full bg-slate-900/40 border border-white/10 backdrop-blur-md ${className}`}
+        className={`theme-switcher-pill inline-flex items-center justify-center h-[32px] w-[112px] sm:w-[210px] rounded-full bg-slate-900/40 border border-white/10 ${className}`}
       >
-        <span className="text-[11px] text-slate-400 font-medium animate-pulse">⚡ Đang tải...</span>
+        <span className="text-[11px] text-slate-400 font-medium">⚡ ...</span>
       </div>
     );
   }

@@ -5,15 +5,22 @@ import type { PublishedArticleRecord } from "../../lib/contracts";
 import { CompactNewsCard } from "../article/news-card";
 
 interface HomeStreamClientProps {
-  initialArticles: PublishedArticleRecord[];
+  initialArticles?: PublishedArticleRecord[];
   initialCursor?: { createdAt: string; id: string };
+  hasInitialServerItems?: boolean;
 }
 
-export function HomeStreamClient({ initialArticles, initialCursor }: HomeStreamClientProps) {
+export function HomeStreamClient({
+  initialArticles = [],
+  initialCursor,
+  hasInitialServerItems = false,
+}: HomeStreamClientProps) {
   const [articles, setArticles] = useState<PublishedArticleRecord[]>(initialArticles);
   const [cursor, setCursor] = useState<{ createdAt: string; id: string } | undefined>(initialCursor);
   const [loading, setLoading] = useState(false);
-  const [hasMore, setHasMore] = useState(Boolean(initialCursor) || initialArticles.length >= 10);
+  const [hasMore, setHasMore] = useState(
+    Boolean(initialCursor) || initialArticles.length >= 10 || hasInitialServerItems,
+  );
 
   const loadMore = async () => {
     if (loading || !hasMore) return;
@@ -55,16 +62,16 @@ export function HomeStreamClient({ initialArticles, initialCursor }: HomeStreamC
   return (
     <div className="flex flex-col gap-6">
       {articles.length > 0 ? (
-        <div className="divide-y divide-white/10">
+        <div className={`divide-y divide-white/10${hasInitialServerItems ? " border-t border-white/10" : ""}`}>
           {articles.map((article) => (
             <CompactNewsCard key={article.id} article={article} />
           ))}
         </div>
-      ) : (
+      ) : !hasInitialServerItems ? (
         <p className="text-slate-400 py-8 text-center text-sm">
           Đang cập nhật các bài viết mới…
         </p>
-      )}
+      ) : null}
 
       {hasMore && (
         <div className="pt-6 border-t border-white/10 flex justify-center">

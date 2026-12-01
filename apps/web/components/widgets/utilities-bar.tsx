@@ -27,6 +27,7 @@ export function UtilitiesBar() {
       new Date().toLocaleTimeString("vi-VN", {
         hour: "2-digit",
         minute: "2-digit",
+        timeZone: "Asia/Ho_Chi_Minh",
       }),
     );
 
@@ -60,7 +61,7 @@ export function UtilitiesBar() {
           }
         })
         .catch(() => {});
-    }, 1200);
+    }, 2500);
 
     return () => clearTimeout(timer);
   }, []);
@@ -81,7 +82,7 @@ export function UtilitiesBar() {
       aria-label="Thanh tiện ích và thị trường trực tiếp"
       className="utilities-bar bg-[#07080B]/95 [html.light_&]:bg-slate-50 border-b border-white/10 [html.light_&]:border-slate-200 text-xs text-slate-300 [html.light_&]:text-slate-600 py-1.5 px-4 backdrop-blur-md relative z-40 transition-colors"
     >
-      <div className="max-w-7xl 2xl:max-w-[1536px] 3xl:max-w-[1680px] mx-auto flex justify-between items-center flex-wrap gap-2">
+      <div className="max-w-7xl 2xl:max-w-[1536px] 3xl:max-w-[1680px] mx-auto flex justify-between items-center flex-nowrap gap-2 h-[32px] overflow-hidden">
         {/* Left side: Date, Weather & Marquee Ticker */}
         <div className="flex gap-3 items-center flex-1 min-w-0">
           <span className="font-semibold text-slate-200 [html.light_&]:text-slate-800 shrink-0">
@@ -89,6 +90,7 @@ export function UtilitiesBar() {
               weekday: "long",
               day: "numeric",
               month: "numeric",
+              timeZone: "Asia/Ho_Chi_Minh",
             })}
           </span>
 
