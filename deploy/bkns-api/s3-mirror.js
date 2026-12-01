@@ -1,122 +1,153 @@
 import crypto from "node:crypto";
 
-function hmacSha256(key, data) {
-  return crypto.createHmac("sha256", key).update(data).digest();
-}
+const S3_ENDPOINT = (process.env.S3_ENDPOINT || "https://s3.minds.io.vn").replace(/\/+$/, "");
+const S3_BUCKET = process.env.S3_MEDIA_BUCKET || "mstudio-media";
+const S3_ACCESS_KEY = process.env.S3_ACCESS_KEY || "minioadmin";
+const S3_SECRET_KEY = process.env.S3_SECRET_KEY || "minioadmin_secure_pass_2026";
+const S3_REGION = process.env.S3_REGION || "us-east-1";
+
+// Domains that block cross-origin hotlinking (CORP/403) or serve multi-MB unoptimized files
+const MIRROR_HOST_PATTERNS = [
+  "japantimes.co.jp",
+  "media.wired.com",
+  "cdn.arstechnica.net",
+  "techcrunch.com",
+];
 
 function sha256Hex(data) {
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
-function getSignatureKey(secretKey, dateStamp, region, service) {
+function hmacSha256(key, data) {
+  return crypto.createHmac("sha256", key).update(data).digest();
+}
+
+function getSigningKey(secretKey, dateStamp, region, service) {
   const kDate = hmacSha256(`AWS4${secretKey}`, dateStamp);
   const kRegion = hmacSha256(kDate, region);
   const kService = hmacSha256(kRegion, service);
   return hmacSha256(kService, "aws4_request");
 }
 
+function extFromContentType(ct, fallbackUrl) {
+  const lower = (ct || "").toLowerCase();
+  if (lower.includes("webp")) return "webp";
+  if (lower.includes("png")) return "png";
+  if (lower.includes("avif")) return "avif";
+  if (lower.includes("gif")) return "gif";
+  if (lower.includes("jpeg") || lower.includes("jpg")) return "jpg";
+  const m = fallbackUrl.match(/\.(webp|png|jpe?g|avif|gif)(?:[?#]|$)/i);
+  return m ? m[1].toLowerCase().replace("jpeg", "jpg") : "jpg";
+}
+
+export function shouldMirrorImageUrl(url) {
+  if (!url || !url.startsWith("http")) return false;
+  if (url.startsWith(`${S3_ENDPOINT}/`)) return false;
+  return MIRROR_HOST_PATTERNS.some((host) => url.includes(host));
+}
+
+export async function putObjectToMinio(objectKey, bodyBuffer, contentType) {
+  const endpointUrl = new URL(S3_ENDPOINT);
+  const host = endpointUrl.host;
+  const canonicalUri = `/${S3_BUCKET}/${objectKey}`;
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const payloadHash = sha256Hex(bodyBuffer);
+
+  const canonicalHeaders =
+    `content-type:${contentType}\n` +
+    `host:${host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
+
+  const canonicalRequest = [
+    "PUT",
+    canonicalUri,
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const credentialScope = `${dateStamp}/${S3_REGION}/s3/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const signingKey = getSigningKey(S3_SECRET_KEY, dateStamp, S3_REGION, "s3");
+  const signature = crypto.createHmac("sha256", signingKey).update(stringToSign).digest("hex");
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${S3_ACCESS_KEY}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const uploadRes = await fetch(`${S3_ENDPOINT}${canonicalUri}`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": contentType,
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      Authorization: authorization,
+    },
+    body: bodyBuffer,
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!uploadRes.ok) {
+    const errText = await uploadRes.text().catch(() => "");
+    throw new Error(`MinIO PUT ${uploadRes.status}: ${errText.slice(0, 160)}`);
+  }
+
+  return `${S3_ENDPOINT}${canonicalUri}`;
+}
+
 /**
- * Mirrors an external image URL to MinIO S3 (s3.minds.io.vn/mstudio-media) using AWS SigV4.
- * Falls back to the original URL if S3 credentials are not configured or fetch/upload fails.
+ * Mirrors an external image URL to MinIO S3 (`mstudio-media`) if it matches hotlink-blocked
+ * or heavy external domains, returning the public CDN URL on `s3.minds.io.vn`.
+ * Falls back gracefully to the original URL on error.
  */
-export async function mirrorImageToS3(sourceUrl, options = {}) {
-  if (!sourceUrl || !sourceUrl.startsWith("http")) return sourceUrl;
-
-  const endpoint = (options.endpoint || process.env.S3_ENDPOINT || "https://s3.minds.io.vn").replace(/\/+$/, "");
-  const bucket = options.bucket || process.env.S3_MEDIA_BUCKET || "mstudio-media";
-  const accessKey = options.accessKey || process.env.S3_ACCESS_KEY;
-  const secretKey = options.secretKey || process.env.S3_SECRET_KEY;
-
-  // Already mirrored on our MinIO S3
-  if (sourceUrl.startsWith(`${endpoint}/${bucket}/`)) {
-    return sourceUrl;
-  }
-
-  if (!accessKey || !secretKey) {
-    return sourceUrl;
-  }
+export async function mirrorImageToMinio(rawUrl, options = {}) {
+  const cleanUrl = rawUrl?.replace(/&amp;/g, "&").trim();
+  if (!cleanUrl || !cleanUrl.startsWith("http")) return rawUrl;
+  if (!options.force && !shouldMirrorImageUrl(cleanUrl)) return cleanUrl;
 
   try {
-    const cleanUrl = sourceUrl.replace(/&amp;/g, "&").trim();
-    const imgRes = await fetch(cleanUrl, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-
-    if (!imgRes.ok) return sourceUrl;
-    const contentType = imgRes.headers.get("content-type") || "image/jpeg";
-    if (!contentType.startsWith("image/")) return sourceUrl;
-
-    const buffer = Buffer.from(await imgRes.arrayBuffer());
-    if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
-      return sourceUrl;
+    // Request resized Wired image before mirroring to save bandwidth/storage
+    let fetchUrl = cleanUrl;
+    if (fetchUrl.includes("media.wired.com/photos/") && fetchUrl.includes("/master/pass/")) {
+      fetchUrl = fetchUrl.replace("/master/pass/", "/master/w_800,c_limit/");
     }
 
-    const ext = contentType.includes("png")
-      ? "png"
-      : contentType.includes("webp")
-      ? "webp"
-      : contentType.includes("avif")
-      ? "avif"
-      : "jpg";
-    const hash = sha256Hex(cleanUrl).slice(0, 20);
-    const objectKey = `articles/${hash}.${ext}`;
-    const targetUrl = new URL(`${endpoint}/${bucket}/${objectKey}`);
-
-    const now = new Date();
-    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
-    const dateStamp = amzDate.slice(0, 8);
-    const region = "us-east-1";
-    const service = "s3";
-    const payloadHash = sha256Hex(buffer);
-
-    const canonicalHeaders =
-      `content-type:${contentType}\n` +
-      `host:${targetUrl.host}\n` +
-      `x-amz-content-sha256:${payloadHash}\n` +
-      `x-amz-date:${amzDate}\n`;
-    const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date";
-    const canonicalRequest = [
-      "PUT",
-      targetUrl.pathname,
-      "",
-      canonicalHeaders,
-      signedHeaders,
-      payloadHash,
-    ].join("\n");
-
-    const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
-    const stringToSign = [
-      "AWS4-HMAC-SHA256",
-      amzDate,
-      credentialScope,
-      sha256Hex(canonicalRequest),
-    ].join("\n");
-
-    const signingKey = getSignatureKey(secretKey, dateStamp, region, service);
-    const signature = crypto.createHmac("sha256", signingKey).update(stringToSign).digest("hex");
-    const authorization = `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-
-    const putRes = await fetch(targetUrl.toString(), {
-      method: "PUT",
+    const res = await fetch(fetchUrl, {
       headers: {
-        "Content-Type": contentType,
-        "x-amz-content-sha256": payloadHash,
-        "x-amz-date": amzDate,
-        "Authorization": authorization,
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
       },
-      body: buffer,
       signal: AbortSignal.timeout(10000),
     });
 
-    if (putRes.ok) {
-      return targetUrl.toString();
+    if (!res.ok) return cleanUrl;
+
+    const contentType = res.headers.get("content-type") || "image/jpeg";
+    if (!contentType.startsWith("image/")) return cleanUrl;
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength < 256 || buf.byteLength > 5 * 1024 * 1024) {
+      return cleanUrl;
     }
-    return sourceUrl;
+
+    const hash = sha256Hex(cleanUrl).slice(0, 16);
+    const ext = extFromContentType(contentType, fetchUrl);
+    const objectKey = `articles/${hash}.${ext}`;
+
+    return await putObjectToMinio(objectKey, buf, contentType);
   } catch {
-    return sourceUrl;
+    return cleanUrl;
   }
 }
+
+export const mirrorImageToS3 = mirrorImageToMinio;
