@@ -13,29 +13,73 @@ import { mirrorImageToS3 } from "./s3-mirror.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
 
-// Category mapping helper
+// Category mapping helper (ordered from most specific to generic, using word boundaries)
 function resolveCategory(feedId, feedUrl, title) {
-  const text = `${feedId} ${feedUrl} ${title}`.toLowerCase();
-  if (text.includes("cong-nghe") || text.includes("tech") || text.includes("tinhte") || text.includes("genk") || text.includes("machinelearning") || text.includes("technology") || text.includes("ai")) {
-    return "cong-nghe";
+  const meta = `${feedId} ${feedUrl}`.toLowerCase();
+  const full = `${meta} ${title}`.toLowerCase();
+
+  if (
+    meta.includes("ai-channel") ||
+    meta.includes("machinelearning") ||
+    /\b(ai|artificial intelligence|openai|anthropic|claude|gemini|chatgpt|llm|machine learning|deep learning|trí tuệ nhân tạo)\b/i.test(full)
+  ) {
+    return "ai-channel";
   }
-  if (text.includes("kinh-te") || text.includes("kinh-doanh") || text.includes("tai-chinh") || text.includes("cafef") || text.includes("finance")) {
-    return "kinh-te";
+  if (
+    meta.includes("khoa-hoc") ||
+    meta.includes("kham-pha") ||
+    meta.includes("science") ||
+    /\b(nasa|iss|vũ trụ|lượng tử|sinh học|thiên văn|nhà khoa học|khoa học)\b/i.test(full)
+  ) {
+    return "khoa-hoc";
   }
-  if (text.includes("the-thao") || text.includes("bong-da") || text.includes("sport")) {
+  if (
+    meta.includes("the-thao") ||
+    meta.includes("bong-da") ||
+    meta.includes("sport") ||
+    /\b(mlb|nba|nfl|nhl|wwe|ufc|f1|motogp|tennis|premier league|champions league|olympic|bóng đá|thể thao)\b/i.test(full)
+  ) {
     return "the-thao";
   }
-  if (text.includes("giai-tri") || text.includes("sao") || text.includes("showbiz") || text.includes("dien-anh")) {
+  if (
+    meta.includes("cong-nghe") ||
+    meta.includes("tinhte") ||
+    meta.includes("genk") ||
+    meta.includes("technology") ||
+    /\b(công nghệ|semiconductor|nvidia|apple|microsoft|cybersecurity|smartphone|chip|phần mềm)\b/i.test(full)
+  ) {
+    return "cong-nghe";
+  }
+  if (
+    meta.includes("kinh-te") ||
+    meta.includes("kinh-doanh") ||
+    meta.includes("tai-chinh") ||
+    meta.includes("cafef") ||
+    meta.includes("finance") ||
+    /\b(kinh tế|tài chính|xuất khẩu|chứng khoán|ngân hàng|lạm phát|gdp|thị trường|doanh nghiệp)\b/i.test(full)
+  ) {
+    return "kinh-te";
+  }
+  if (
+    meta.includes("giai-tri") ||
+    meta.includes("showbiz") ||
+    meta.includes("dien-anh") ||
+    /\b(hoa hậu|ca sĩ|diễn viên|showbiz|điện ảnh|âm nhạc|giải trí)\b/i.test(full)
+  ) {
     return "giai-tri";
   }
-  if (text.includes("kham-pha") || text.includes("khoa-hoc") || text.includes("tri-thuc") || text.includes("science")) {
-    return "kham-pha";
-  }
-  if (text.includes("the-gioi") || text.includes("quoc-te") || text.includes("world")) {
-    return "the-gioi";
-  }
-  if (text.includes("suc-khoe") || text.includes("doi-song") || text.includes("du-lich") || text.includes("xe") || text.includes("oto")) {
+  if (
+    meta.includes("suc-khoe") ||
+    meta.includes("doi-song") ||
+    meta.includes("du-lich") ||
+    meta.includes("/xe") ||
+    meta.includes("oto") ||
+    /\b(ô tô|xe máy|xe điện|thay dầu|bảo dưỡng|sức khỏe|du lịch|đời sống)\b/i.test(full)
+  ) {
     return "doi-song";
+  }
+  if (meta.includes("the-gioi") || meta.includes("quoc-te") || meta.includes("world")) {
+    return "the-gioi";
   }
   return "thoi-su";
 }
@@ -88,7 +132,22 @@ function decodeEntities(str) {
 
 function stripHtml(str) {
   if (!str) return "";
-  return decodeEntities(str.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
+  // Decode entities FIRST so escaped tags (&lt;a href=...&gt;) are caught and stripped
+  const decoded = decodeEntities(str);
+  const stripped = decoded
+    .replace(/<[^>]*>?/g, " ")
+    .replace(/https?:\/\/news\.google\.com\/rss\/articles\/\S+/gi, " ");
+  return decodeEntities(stripped).replace(/\s+/g, " ").trim();
+}
+
+function truncateCleanly(text, maxLen = 280) {
+  if (!text) return "";
+  const clean = text.trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace > 80 ? slice.slice(0, lastSpace) : slice;
+  return cut.replace(/[,;:\-–—]+$/, "").trim() + "...";
 }
 
 function extractTag(xml, tag) {
@@ -172,9 +231,9 @@ function parseFeedXml(xml) {
         items.push({
           url: decodeEntities(link).trim(),
           externalId: extractTag(block, "id") || link,
-          title: title.trim(),
+          title: stripHtml(title),
           publishedAt: published || new Date().toISOString(),
-          summary: cleanContent.slice(0, 300),
+          summary: truncateCleanly(cleanContent, 280),
           body: cleanContent,
           imageUrl: imageUrl,
         });
@@ -200,9 +259,9 @@ function parseFeedXml(xml) {
         items.push({
           url: decodeEntities(link).trim(),
           externalId: guid,
-          title: title.trim(),
+          title: stripHtml(title),
           publishedAt: pubDate || new Date().toISOString(),
-          summary: cleanContent.slice(0, 300),
+          summary: truncateCleanly(cleanContent, 280),
           body: cleanContent,
           imageUrl: imageUrl,
         });
@@ -237,6 +296,7 @@ export async function runIngest(options = {}) {
   let failedFeeds = 0;
 
   const checkArticleStmt = db.prepare("SELECT id FROM articles WHERE canonical_url = ? OR slug = ? LIMIT 1");
+  const checkTitleStmt = db.prepare("SELECT id FROM articles WHERE LOWER(TRIM(meta_title)) = LOWER(TRIM(?)) LIMIT 1");
   const insertStoryStmt = db.prepare(`
     INSERT INTO stories (id, title, summary, status, created_at, updated_at)
     VALUES (?, ?, ?, 'published', ?, ?)
@@ -294,7 +354,7 @@ export async function runIngest(options = {}) {
           continue;
         }
 
-        const categorySlug = resolveCategory(feed.id, feed.url, item.title);
+        const initialCategorySlug = resolveCategory(feed.id, feed.url, item.title);
         const storyId = crypto.randomUUID();
         const articleId = crypto.randomUUID();
         const revisionId = crypto.randomUUID();
@@ -312,7 +372,7 @@ export async function runIngest(options = {}) {
             body: item.body || item.summary,
             sourceName: feed.source_name,
             feedUrl: item.url,
-            categorySlug
+            categorySlug: initialCategorySlug
           });
           if (synthesized) {
             finalTitle = synthesized.title || finalTitle;
@@ -323,9 +383,26 @@ export async function runIngest(options = {}) {
           console.warn(`[Ingest Synthesis Warning] ${synthErr.message}`);
         }
 
+        // Re-classify using translated Vietnamese title as well
+        const categorySlug = resolveCategory(feed.id, feed.url, `${item.title} ${finalTitle}`);
+
+        // Quality Gate: reject raw HTML leaks, Google News RSS link stubs, or post-translation duplicates
+        const combinedOutput = `${finalTitle} ${finalSummary} ${finalBody}`;
+        if (/<(a|font|div|p|br|span)\b|&(lt|gt);|news\.google\.com\/rss\/articles/i.test(combinedOutput)) {
+          console.warn(`  [!] QualityGate rejected HTML/RSS leak: "${finalTitle.slice(0, 60)}"`);
+          continue;
+        }
+        const bodyContentOnly = finalBody.split(/\n---\n/)[0].trim();
+        const bodyWords = bodyContentOnly.split(/\s+/).filter(Boolean).length;
+        if (bodyWords < 20 && bodyContentOnly.toLowerCase() === finalTitle.toLowerCase()) {
+          console.warn(`  [!] QualityGate rejected thin stub (${bodyWords} words): "${finalTitle.slice(0, 60)}"`);
+          continue;
+        }
+
         let finalSlug = slugify(finalTitle) || slug;
-        if (finalSlug !== slug && checkArticleStmt.get(item.url, finalSlug)) {
-          finalSlug = `${finalSlug}-${articleId.slice(0, 6)}`;
+        if (checkArticleStmt.get(item.url, finalSlug) || checkTitleStmt.get(finalTitle)) {
+          totalDuplicates++;
+          continue;
         }
         const canonicalUrl = `https://mstudio.minds.io.vn/bai-viet/${finalSlug}`;
         const fallbackImg = CATEGORY_FALLBACK_IMAGES[categorySlug] || CATEGORY_FALLBACK_IMAGES["thoi-su"];

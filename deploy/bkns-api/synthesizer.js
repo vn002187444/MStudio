@@ -88,26 +88,77 @@ async function callGemini(apiKey, prompt) {
   return JSON.parse(text);
 }
 
+function sanitizePlainText(str) {
+  if (!str) return "";
+  return str
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/<[^>]*>?/g, " ")
+    .replace(/https?:\/\/news\.google\.com\/rss\/articles\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function truncateCleanly(text, maxLen = 280) {
+  if (!text) return "";
+  const clean = text.trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(" ");
+  const cut = lastSpace > 80 ? slice.slice(0, lastSpace) : slice;
+  return cut.replace(/[,;:\-–—]+$/, "").trim() + "...";
+}
+
+function stripTrailingSource(title) {
+  if (!title) return "";
+  return title
+    .replace(/^\[.*?\]\s*/, "")
+    .replace(/\s+[-–|]\s+(?:AP News|Reuters|AFP|Bloomberg|BBC|CNN|CNBC|TechCrunch|The Verge|Yonhap|Korea Times|VnExpress|Tuổi Trẻ|Thanh Niên)$/i, "")
+    .trim();
+}
+
 /**
  * Build professional MStudio Journalistic Article from translated components
  */
 function buildJournalisticArticle(titleVi, summaryVi, bodyVi, sourceName, sourceUrl) {
-  const cleanTitle = titleVi.replace(/^\[.*?\]\s*/, "").trim();
-  
-  // Format executive Sapo
-  let sapo = summaryVi ? summaryVi.trim() : cleanTitle;
-  if (!sapo.endsWith(".") && !sapo.endsWith("!") && !sapo.endsWith("?")) {
+  const cleanTitle = stripTrailingSource(sanitizePlainText(titleVi));
+
+  // Format executive Sapo without mid-word truncation
+  let sapo = truncateCleanly(sanitizePlainText(summaryVi || cleanTitle), 280);
+  if (sapo && !/[.!?…]$/.test(sapo)) {
     sapo += ".";
   }
 
-  // Format body with H2 structure if not already structured
-  let structuredBody = bodyVi ? bodyVi.trim() : sapo;
-  if (!structuredBody.includes("##")) {
-    structuredBody = `## Diễn biến trọng tâm sự kiện\n\n${sapo}\n\n## Thông tin chi tiết và xác minh nguồn tin\n\n${structuredBody}\n\n## Tác động và phản ứng từ các bên liên quan\n\nSự việc đang nhận được sự quan tâm rộng rãi từ cộng đồng quốc tế và giới chuyên môn. MStudio sẽ tiếp tục theo dõi và cập nhật các diễn biến mới nhất.`;
+  // Format body cleanly without robotic boilerplate or duplicate paragraphs
+  const seenParas = new Set();
+  let structuredBody = (bodyVi || "")
+    .split(/\n{2,}/)
+    .map((p) => {
+      const trimmed = p.trim();
+      if (/^#{2,3}\s+/.test(trimmed)) return trimmed;
+      return sanitizePlainText(trimmed);
+    })
+    .filter((p) => {
+      if (!p) return false;
+      const norm = p.toLowerCase().replace(/\s+/g, " ");
+      if (seenParas.has(norm)) return false;
+      seenParas.add(norm);
+      return true;
+    })
+    .join("\n\n");
+
+  if (!structuredBody || structuredBody.length < 40) {
+    structuredBody = sapo;
   }
 
   // Append lineage attribution
-  structuredBody += `\n\n---\n*Nguồn tin: ${sourceName || "Thông tấn Quốc tế"} • Bản tin tổng hợp & biên tập bởi Ban Biên tập MStudio*`;
+  const sourceLabel = sourceName || "Thông tấn Quốc tế";
+  const sourceLink = sourceUrl ? ` ([Xem nguồn](${sourceUrl}))` : "";
+  structuredBody += `\n\n---\n*Nguồn tin: ${sourceLabel}${sourceLink} • Biên tập bởi Ban Biên tập MStudio*`;
 
   return {
     title: cleanTitle,
@@ -121,10 +172,14 @@ function buildJournalisticArticle(titleVi, summaryVi, bodyVi, sourceName, source
  */
 export async function synthesizeArticle(rawItem) {
   const sourceName = rawItem.sourceName || "MStudio Network";
-  const sourceUrl = rawItem.url || "";
-  const rawTitle = rawItem.title || "";
-  const rawSummary = rawItem.summary || rawItem.title || "";
-  const rawBody = rawItem.body || rawItem.summary || rawItem.title || "";
+  const sourceUrl = rawItem.url || rawItem.feedUrl || "";
+  const rawTitle = sanitizePlainText(rawItem.title || "");
+  const rawSummary = sanitizePlainText(rawItem.summary || rawTitle);
+  const rawBody = (rawItem.body || rawSummary || rawTitle)
+    .split(/\n+/)
+    .map((p) => sanitizePlainText(p))
+    .filter(Boolean)
+    .join("\n\n");
 
   // 1. Try Gemini API if key is configured
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;

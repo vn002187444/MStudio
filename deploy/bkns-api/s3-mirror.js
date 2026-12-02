@@ -43,7 +43,9 @@ function extFromContentType(ct, fallbackUrl) {
 export function shouldMirrorImageUrl(url) {
   if (!url || !url.startsWith("http")) return false;
   if (url.startsWith(`${S3_ENDPOINT}/`)) return false;
-  return MIRROR_HOST_PATTERNS.some((host) => url.includes(host));
+  if (url.includes("images.unsplash.com")) return false;
+  // Mirror external newsroom images to NAS S3 (Rule 24 Zero-R2 S3-on-NAS) to prevent 403 hotlink breaks
+  return true;
 }
 
 export async function putObjectToMinio(objectKey, bodyBuffer, contentType) {

@@ -32,9 +32,12 @@ export function ArticleImage({
       height={height}
       loading={loading}
       decoding="async"
+      referrerPolicy="no-referrer"
       fetchPriority={fetchPriority}
       className={className}
       onError={(e) => {
+        if (e.currentTarget.dataset.fallbackApplied) return;
+        e.currentTarget.dataset.fallbackApplied = "1";
         if (e.currentTarget.src !== fallbackSrc) {
           e.currentTarget.src = fallbackSrc;
         }

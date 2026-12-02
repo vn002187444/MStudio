@@ -21,8 +21,17 @@ export function UtilitiesBar() {
   const [tickers, setTickers] = useState<MarketTicker[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string>("");
+  const [dateLabel, setDateLabel] = useState<string>("");
 
   useEffect(() => {
+    setDateLabel(
+      new Date().toLocaleDateString("vi-VN", {
+        weekday: "long",
+        day: "numeric",
+        month: "numeric",
+        timeZone: "Asia/Ho_Chi_Minh",
+      }),
+    );
     setLastRefreshedAt(
       new Date().toLocaleTimeString("vi-VN", {
         hour: "2-digit",
@@ -85,13 +94,8 @@ export function UtilitiesBar() {
       <div className="max-w-7xl 2xl:max-w-[1536px] 3xl:max-w-[1680px] mx-auto flex justify-between items-center flex-nowrap gap-2 h-[32px] overflow-hidden">
         {/* Left side: Date, Weather & Marquee Ticker */}
         <div className="flex gap-3 items-center flex-1 min-w-0">
-          <span className="font-semibold text-slate-200 [html.light_&]:text-slate-800 shrink-0">
-            {new Date().toLocaleDateString("vi-VN", {
-              weekday: "long",
-              day: "numeric",
-              month: "numeric",
-              timeZone: "Asia/Ho_Chi_Minh",
-            })}
+          <span className="font-semibold text-slate-200 [html.light_&]:text-slate-800 shrink-0 min-w-[100px]">
+            {dateLabel || "Hôm nay"}
           </span>
 
           {weather && (

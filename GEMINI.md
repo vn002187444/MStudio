@@ -156,3 +156,10 @@ Mọi sản phẩm giao diện do **OpenCode CLI** thực hiện BẮT BUỘC ph
      * Sử dụng S3 client tương thích (`@aws-sdk/client-s3` hoặc REST S3 endpoint) để thay thế hoàn toàn các thao tác với R2Bucket.
      * Cập nhật các biến môi trường cấu hình backend/worker trỏ sang MinIO S3 trên NAS thay vì binding Cloudflare R2.
 
+25. **Quy tắc Kiểm Định Chất Lượng Nội Dung Ingest & Chống Rác HTML/Boilerplate (Content Quality Gate Protocol - BẮT BUỘC):**
+   - **Giải mã Entity trước khi Strip HTML:** Khi parse RSS/Atom (đặc biệt là Google News RSS), BẮT BUỘC phải `decodeEntities()` **trước** khi chạy regex bóc tách thẻ HTML (`<[^>]*>?`), nếu không các chuỗi escape như `&lt;a href="https://news.google.com/..."&gt;` sẽ lọt qua bộ lọc và hiển thị nguyên thẻ HTML thô trên giao diện người dùng.
+   - **Cấm cắt cụt giữa từ & cấm Boilerplate lặp lại:** Không được dùng `.slice(0, 300)` cắt ngang giữa từ (phải cắt theo ranh giới từ `truncateCleanly`), và tuyệt đối không dùng mẫu heading giả lặp lại nguyên văn `summary` (như `## Diễn biến trọng tâm sự kiện`, `## Thông tin chi tiết...`, `Sự việc đang nhận được sự quan tâm rộng rãi...`) khi AI API gặp lỗi. Nếu bài RSS chỉ là 1 dòng link stub không có nội dung thực, Quality Gate phải loại bỏ thay vì xuất bản.
+   - **Phân loại chuyên mục bằng Word Boundary & Chống trùng sau dịch:** Không dùng `.includes("ai")` gây khớp nhầm từ tiếng Anh (`again`, `chairman`, `air`); phải dùng regex `\b...\b` và kiểm tra trùng `finalSlug` / `meta_title` **sau khi** dịch sang tiếng Việt để tránh xuất bản 2 bài cùng sự kiện từ 2 nguồn khác nhau.
+   - **Giám sát tự động trong Bảo trì Hàng ngày:** Mọi lần chạy `scripts/daily-maintenance-check.mjs` bắt buộc kiểm tra và báo cáo tỷ lệ rò rỉ HTML, boilerplate, bài mỏng (`< 50` từ), tiêu đề trùng lặp và phân bổ chuyên mục.
+
+

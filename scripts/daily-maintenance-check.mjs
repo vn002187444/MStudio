@@ -67,24 +67,73 @@ async function auditWorkers() {
 }
 
 async function auditArticles() {
-  console.log('\n--- 2. AUDITING ARTICLES STATS (24H) ---');
+  console.log('\n--- 2. AUDITING ARTICLES STATS (24H) & CONTENT QUALITY ---');
   try {
-    const res = await fetch(`${BKNS_API_BASE}/articles`, { signal: AbortSignal.timeout(8000) });
+    const res = await fetch(`${BKNS_API_BASE}/articles?limit=50`, { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     const rows = data.rows || [];
     const now = new Date();
     const past24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const recent = rows.filter(a => new Date(a.createdAt || a.updatedAt) >= past24h);
-    
-    console.log(`📊 Total Published Articles (BKNS SSD): ${rows.length}`);
+
+    // Content Quality Gate checks
+    let htmlLeaks = 0;
+    let boilerplateCount = 0;
+    let duplicateParaCount = 0;
+    let thinCount = 0;
+    let unsplashFallbackCount = 0;
+    const seenTitles = new Set();
+    let duplicateTitles = 0;
+    const categoryCounts = {};
+
+    for (const a of rows) {
+      const title = (a.title || '').trim();
+      const summary = a.summary || '';
+      const body = a.body || '';
+      const combined = `${title} ${summary} ${body}`;
+      const cat = a.categorySlug || 'unknown';
+      categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+
+      if (/<(a|font|div|p|br|span)\b|&(lt|gt);|news\.google\.com\/rss\/articles/i.test(combined)) {
+        htmlLeaks++;
+      }
+      if (/Diễn biến trọng tâm sự kiện|Thông tin chi tiết và xác minh nguồn tin/i.test(body)) {
+        boilerplateCount++;
+      }
+      const bodyParas = body.split(/\n---\n/)[0].split(/\n{2,}/).map(p => p.trim().toLowerCase().replace(/\s+/g, ' ')).filter(p => p.length > 30 && !p.startsWith('##'));
+      if (new Set(bodyParas).size < bodyParas.length) {
+        duplicateParaCount++;
+      }
+      const bodyWords = body.split(/\n---\n/)[0].trim().split(/\s+/).filter(Boolean).length;
+      if (bodyWords < 50) {
+        thinCount++;
+      }
+      if ((a.heroImageUrl || '').includes('images.unsplash.com')) {
+        unsplashFallbackCount++;
+      }
+      const normTitle = title.toLowerCase();
+      if (seenTitles.has(normTitle)) duplicateTitles++;
+      else seenTitles.add(normTitle);
+    }
+
+    console.log(`📊 Sampled Published Articles (BKNS SSD): ${rows.length}`);
     console.log(`📊 Published in last 24h: ${recent.length}`);
     if (rows.length > 0) {
       console.log(`📰 Latest Article: "${rows[0].title}" (${rows[0].updatedAt || rows[0].createdAt})`);
     }
+    console.log(`🧪 Content Quality Gate (50 newest):`);
+    console.log(`   - HTML / Google News Link Leaks: ${htmlLeaks}/${rows.length} ${htmlLeaks > 0 ? '❌ FAIL' : '✅ PASS'}`);
+    console.log(`   - Robotic Boilerplate Fallback: ${boilerplateCount}/${rows.length} ${boilerplateCount > 0 ? '⚠️ WARN' : '✅ PASS'}`);
+    console.log(`   - Duplicate Paragraphs in Body: ${duplicateParaCount}/${rows.length} ${duplicateParaCount > 0 ? '❌ FAIL' : '✅ PASS'}`);
+    console.log(`   - Thin Articles (<50 words): ${thinCount}/${rows.length} ${thinCount > 0 ? '⚠️ WARN' : '✅ PASS'}`);
+    console.log(`   - Duplicate Titles: ${duplicateTitles} ${duplicateTitles > 0 ? '⚠️ WARN' : '✅ PASS'}`);
+    console.log(`   - Unsplash Fallback Images: ${unsplashFallbackCount}/${rows.length}`);
+    console.log(`   - Category Distribution:`, JSON.stringify(categoryCounts));
 
     return {
       total: rows.length,
       last24h: recent.length,
+      quality: { htmlLeaks, boilerplateCount, duplicateParaCount, thinCount, duplicateTitles, unsplashFallbackCount, categoryCounts },
       latest: rows[0] ? { title: rows[0].title, slug: rows[0].slug, date: rows[0].updatedAt || rows[0].createdAt } : null
     };
   } catch (err) {

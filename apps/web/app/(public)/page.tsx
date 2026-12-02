@@ -76,22 +76,22 @@ export default async function PublicHomePage() {
     const breakingArticle = articles.find((a) => a?.isBreaking);
 
   return (
-    <main className="home-main min-h-screen bg-[#07080B] text-slate-100" id="main-content">
+    <main className="home-main min-h-screen bg-[#07080B] text-slate-100 [html.light_&]:bg-slate-50 [html.light_&]:text-slate-900" id="main-content">
       <h1 className="visually-hidden">MStudio Channel — Tạp chí tin tức công nghệ và đa nguồn</h1>
 
       {/* ── 1. Editorial 3D Hero Section (Đã khôi phục hoàn chỉnh theo yêu cầu) ── */}
-      <section className="home-hero-section relative w-full h-[40vh] min-h-[340px] md:h-[46vh] md:min-h-[380px] border-b border-white/10 bg-[#07080B] overflow-hidden">
+      <section className="home-hero-section relative w-full h-[40vh] min-h-[340px] md:h-[46vh] md:min-h-[380px] border-b border-white/10 [html.light_&]:border-slate-200 bg-[#07080B] [html.light_&]:bg-slate-100 overflow-hidden">
         <Hero3D className="absolute inset-0" />
 
         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center pointer-events-none p-4 text-center">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 text-xs font-mono font-bold uppercase tracking-wider mb-3 shadow-lg">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-cyan-950/80 [html.light_&]:bg-cyan-50 border border-cyan-500/40 text-cyan-300 [html.light_&]:text-cyan-800 text-xs font-mono font-bold uppercase tracking-wider mb-3 shadow-lg">
             <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse" />
             Ấn Phẩm Thế Hệ Mới 2026
           </div>
-          <h2 className="text-3xl md:text-5xl font-black tracking-tight text-white mb-3">
+          <h2 className="text-3xl md:text-5xl font-black tracking-tight text-white [html.light_&]:text-slate-900 mb-3">
             Tương Lai Của Tin Tức
           </h2>
-          <p className="text-sm md:text-base text-slate-200 max-w-2xl font-medium leading-relaxed">
+          <p className="text-sm md:text-base text-slate-200 [html.light_&]:text-slate-700 max-w-2xl font-medium leading-relaxed">
             Nền tảng báo chí evidence-first. Khám phá sự thật qua lăng kính trí tuệ nhân tạo và đối chiếu đa nguồn thời gian thực.
           </p>
         </div>
@@ -101,14 +101,14 @@ export default async function PublicHomePage() {
           <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 w-full max-w-4xl px-4">
             <aside
               aria-label="Tin nóng khẩn cấp"
-              className="glass-shell rounded-full px-4 py-2 flex items-center gap-4 border border-rose-500/30 shadow-2xl bg-slate-900/90 backdrop-blur-xl"
+              className="glass-shell rounded-full px-4 py-2 flex items-center gap-4 border border-rose-500/30 shadow-2xl bg-slate-900/90 [html.light_&]:bg-white/95 backdrop-blur-xl"
             >
               <span className="bg-rose-600 text-white text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider shrink-0 shadow">
                 TIN NÓNG
               </span>
               <a
                 href={`/bai-viet/${breakingArticle.slug || breakingArticle.id}`}
-                className="text-white hover:text-cyan-300 font-semibold truncate transition-colors text-xs md:text-sm"
+                className="text-white [html.light_&]:text-slate-900 hover:text-cyan-300 [html.light_&]:hover:text-cyan-700 font-semibold truncate transition-colors text-xs md:text-sm"
               >
                 {cleanText(breakingArticle.title)}
               </a>
@@ -118,7 +118,7 @@ export default async function PublicHomePage() {
       </section>
 
       {/* ── 2. Stories Rail 24h for Fast Glance ── */}
-      <div className="border-b border-white/10 bg-slate-950/90 backdrop-blur-md">
+      <div className="border-b border-white/10 [html.light_&]:border-slate-200 bg-slate-950/90 [html.light_&]:bg-white/90 backdrop-blur-md">
         <div className="container-content max-w-[var(--container)] mx-auto">
           <StoriesRail articles={articles} />
         </div>

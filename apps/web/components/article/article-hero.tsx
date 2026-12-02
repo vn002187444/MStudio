@@ -53,6 +53,7 @@ export function ArticleHero({ imageUrl, credit, alt, seed, priority }: ArticleHe
               src={sanitizedUrl}
               alt={alt ?? ""}
               loading={priority ? "eager" : "lazy"}
+              referrerPolicy="no-referrer"
               fetchPriority={priority ? "high" : undefined}
               onError={() => setHasError(true)}
               className="absolute inset-0 w-full h-full object-cover transition-transform duration-1000 group-hover:scale-105"

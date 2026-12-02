@@ -2,9 +2,11 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import crypto from "node:crypto";
 import { createD1Adapter } from "./d1-adapter.js";
 import worker from "./worker.js";
 import { runIngest } from "./ingest.js";
+import { runCleanup } from "./cleanup-broken-articles.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
@@ -22,6 +24,108 @@ const env = {
   EVENTS_QUEUE: null,
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || "",
 };
+
+const AUTOSEO_SECRET = process.env.AUTOSEO_PARTNER_SECRET || "autoseo_sec_mstudio_live_2026";
+
+function timingSafeEqualStr(a, b) {
+  const aa = Buffer.from(String(a || ""));
+  const bb = Buffer.from(String(b || ""));
+  if (aa.length !== bb.length) return false;
+  return crypto.timingSafeEqual(aa, bb);
+}
+
+function verifyAutoSeoSignature(rawBody, reqHeaders) {
+  const get = (k) => String(reqHeaders.get(k) || reqHeaders.get(k.toLowerCase()) || "");
+  const auth = get("authorization");
+  if (auth.startsWith("Bearer ")) {
+    const token = auth.slice(7).trim();
+    if (timingSafeEqualStr(token, AUTOSEO_SECRET)) return true;
+  }
+  const apiKey = get("x-api-key") || get("x-autoseo-key");
+  if (apiKey && timingSafeEqualStr(apiKey, AUTOSEO_SECRET)) return true;
+
+  const ts = get("x-autoseo-timestamp");
+  const nonce = get("x-autoseo-nonce");
+  const sig = get("x-autoseo-signature-256") || get("x-autoseo-signature");
+  if (!ts || !nonce || !sig) return false;
+
+  const tsNum = parseInt(ts, 10);
+  if (!Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > 5 * 60 * 1000) return false;
+  const expectedPayload = `${ts}.${nonce}.${rawBody}`;
+  const providedHex = sig.replace(/^v1=/, "").replace(/^sha256=/, "");
+  const computedHex = crypto.createHmac("sha256", AUTOSEO_SECRET).update(expectedPayload).digest("hex");
+  return timingSafeEqualStr(computedHex, providedHex);
+}
+
+function slugify(text) {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120);
+}
+
+function ensureAutoSeoTable() {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS autoseo_articles (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      title TEXT NOT NULL,
+      excerpt TEXT,
+      content_markdown TEXT,
+      content_html TEXT,
+      featured_image TEXT,
+      categories_json TEXT NOT NULL DEFAULT '[]',
+      tags_json TEXT NOT NULL DEFAULT '[]',
+      meta_title TEXT,
+      meta_description TEXT,
+      schema_jsonld TEXT,
+      published_url TEXT,
+      remote_published_url TEXT,
+      status TEXT NOT NULL DEFAULT 'PUBLISHED',
+      source TEXT NOT NULL DEFAULT 'autoseo',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_autoseo_articles_slug ON autoseo_articles(slug);
+    CREATE INDEX IF NOT EXISTS idx_autoseo_articles_created_at ON autoseo_articles(created_at);
+  `);
+}
+
+function normalizeCategorySlug(raw) {
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const s = typeof item === "string" ? item : (item && typeof item === "object" ? (item.slug || item.name || "") : "");
+      const v = slugify(s);
+      if (v) return v;
+    }
+  }
+  if (typeof raw === "string") {
+    const v = slugify(raw);
+    if (v) return v;
+  }
+  return "thoi-su";
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const raw = Buffer.concat(chunks).toString("utf8");
+  if (!raw) return { raw: "", data: {} };
+  try {
+    return { raw, data: JSON.parse(raw) };
+  } catch {
+    return { raw, data: null };
+  }
+}
+
+function sendJson(res, status, payload) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(payload));
+}
 
 // 🛑 Abusive scraper bots to block instantly (0.01ms CPU)
 const BLOCKED_BOT_REGEX = /Reflectionbot|Bytespider|PetalBot|Amazonbot/i;
@@ -65,6 +169,125 @@ const server = http.createServer(async (req, res) => {
     const host = req.headers.host || "api-mstudio.minds.io.vn";
     const url = new URL(req.url, `https://${host}`);
     const method = req.method;
+
+    // AutoSEO UAPP Receiver (mstudio.minds.io.vn satellite)
+    if (url.pathname.startsWith("/api/autoseo")) {
+      ensureAutoSeoTable();
+      const action = url.pathname.replace(/^\/api\/autoseo\/?/, "").replace(/\/+$/, "");
+      const headers = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (Array.isArray(v)) for (const item of v) headers.append(k, item);
+        else if (v !== undefined) headers.set(k, String(v));
+      }
+
+      if (method === "GET" && action === "health") {
+        return sendJson(res, 200, {
+          status: "ok",
+          service: "MStudio API",
+          canPublish: true,
+          protocolVersion: "1.0",
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (method === "GET" && action === "categories") {
+        const rows = sqlite.prepare("SELECT slug, label_vi, status FROM categories ORDER BY sort ASC, slug ASC").all();
+        const categories = rows
+          .filter((r) => r.status === "active")
+          .map((r) => ({ id: r.slug, slug: r.slug, name: r.label_vi }));
+        return sendJson(res, 200, { categories });
+      }
+
+      if (method === "GET" && action === "indexed-urls") {
+        const limit = Math.max(1, Math.min(200, parseInt(url.searchParams.get("limit") || "100", 10)));
+        const rows = sqlite.prepare(
+          `SELECT id, slug, title, canonical_url, category_slug
+           FROM articles
+           WHERE status = 'published' AND slug IS NOT NULL
+           ORDER BY created_at DESC
+           LIMIT ?`
+        ).all(limit);
+        const base = "https://mstudio.minds.io.vn";
+        const items = rows.map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          title: r.title,
+          canonicalUrl: r.canonical_url || `${base}/bai-viet/${r.slug}`,
+        }));
+        return sendJson(res, 200, { items });
+      }
+
+      const { raw, data } = await readJsonBody(req);
+      const sigHeaders = new Headers(headers);
+      if (!verifyAutoSeoSignature(raw, sigHeaders)) {
+        return sendJson(res, 401, { success: false, error: "Invalid signature or unauthorized" });
+      }
+
+      if (method === "POST" && action === "publish") {
+        if (!data || typeof data !== "object") {
+          return sendJson(res, 400, { success: false, error: "Invalid JSON payload" });
+        }
+        const title = String(data.title || "").trim();
+        const slug = slugify(data.slug || title);
+        const contentMarkdown = String(data.contentMarkdown || data.content || "").trim();
+        const contentHtml = String(data.contentHtml || "").trim();
+        const excerpt = String(data.excerpt || data.seo?.metaDescription || "").trim().slice(0, 500);
+        if (!title || !slug || (!contentMarkdown && !contentHtml)) {
+          return sendJson(res, 400, { success: false, error: "Missing required fields: title, slug, contentMarkdown/contentHtml" });
+        }
+
+        const nowIso = new Date().toISOString();
+        const categorySlug = normalizeCategorySlug(data.categories || data.category);
+        const featuredImage = String(data.featuredImage?.url || data.featuredImageUrl || "").trim() || null;
+        const tags = Array.isArray(data.tags) ? data.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 20) : [];
+        const metaTitle = String(data.seo?.metaTitle || data.metaTitle || title).trim().slice(0, 180);
+        const metaDescription = String(data.seo?.metaDescription || data.metaDescription || excerpt).trim().slice(0, 320);
+        const schemaJsonLd = data.seo?.schemaJsonLd || data.schemaJsonLd ? JSON.stringify(data.seo?.schemaJsonLd || data.schemaJsonLd) : null;
+        const publishedUrl = `https://mstudio.minds.io.vn/bai-viet/${slug}`;
+
+        // Upsert into MStudio's core schema (stories + articles + article_revisions)
+        const existingArticle = sqlite.prepare("SELECT id, story_id, current_revision_id FROM articles WHERE slug = ? LIMIT 1").get(slug);
+        if (existingArticle) {
+          const revId = crypto.randomUUID();
+          const nextRevNum = (sqlite.prepare("SELECT COALESCE(MAX(revision_number),0)+1 AS n FROM article_revisions WHERE article_id=?").get(existingArticle.id)?.n) || 2;
+          sqlite.prepare(`INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?,?,?,?,?,?,?)`)
+            .run(revId, existingArticle.id, nextRevNum, title, contentMarkdown || contentHtml, excerpt, nowIso);
+          sqlite.prepare(`UPDATE articles SET status='published', current_revision_id=?, published_revision_id=?, publish_key=?, updated_at=?, category_slug=?, hero_image_url=?, meta_title=?, meta_description=?, canonical_url=?, og_image_url=? WHERE id=?`)
+            .run(revId, revId, `${existingArticle.id}:${revId}`, nowIso, categorySlug, featuredImage, metaTitle, metaDescription, publishedUrl, featuredImage, existingArticle.id);
+          sqlite.prepare(`UPDATE stories SET title=?, summary=?, updated_at=? WHERE id=?`).run(title, excerpt, nowIso, existingArticle.story_id);
+          ensureAutoSeoTable();
+          sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?)`)
+            .run(`autoseo_${existingArticle.id}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso);
+          return sendJson(res, 200, { success: true, articleId: existingArticle.id, publishedUrl, url: publishedUrl, slug, updated: true });
+        }
+
+        const articleId = crypto.randomUUID();
+        const storyId = crypto.randomUUID();
+        const revId = crypto.randomUUID();
+        const publishKey = `${articleId}:${revId}`;
+        sqlite.prepare(`INSERT INTO stories (id, title, summary, status, created_at, updated_at) VALUES (?,?,?, 'published', ?, ?)`)
+          .run(storyId, title, excerpt, nowIso, nowIso);
+        sqlite.prepare(`INSERT INTO articles (id, story_id, status, current_revision_id, published_revision_id, publish_key, created_at, updated_at, slug, category_slug, hero_image_url, video_url, meta_title, meta_description, canonical_url, og_image_url, keywords, source_count, quality_score, is_breaking, is_trending) VALUES (?,?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, 90, 0, 0)`)
+          .run(articleId, storyId, revId, revId, publishKey, nowIso, nowIso, slug, categorySlug, featuredImage, metaTitle, metaDescription, publishedUrl, featuredImage, tags.join(", "));
+        sqlite.prepare(`INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?,?,1,?,?,?,?)`)
+          .run(revId, articleId, title, contentMarkdown || contentHtml, excerpt, nowIso);
+
+        ensureAutoSeoTable();
+        sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?)`)
+          .run(`autoseo_${articleId}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso);
+
+        return sendJson(res, 200, { success: true, articleId, publishedUrl, url: publishedUrl, slug, created: true });
+      }
+
+      if (method === "DELETE" && action.startsWith("articles/")) {
+        const target = decodeURIComponent(action.replace(/^articles\//, "")).trim();
+        if (!target) return sendJson(res, 400, { success: false, error: "Missing article id/slug" });
+        const info = sqlite.prepare("DELETE FROM autoseo_articles WHERE id = ? OR slug = ?").run(target, target);
+        return sendJson(res, 200, { success: true, deleted: info.changes > 0, target });
+      }
+
+      return sendJson(res, 404, { success: false, error: `Unsupported action: ${action}` });
+    }
 
     // Admin Ingest Endpoint for on-demand trigger or webhook
     if (url.pathname === "/api/admin/ingest" && (method === "POST" || method === "GET")) {
@@ -112,6 +335,29 @@ const server = http.createServer(async (req, res) => {
       } finally {
         ingestRunning = false;
       }
+      return;
+    }
+
+    // Admin Cleanup Endpoint for legacy HTML/boilerplate/duplicate articles
+    if (url.pathname === "/api/admin/cleanup" && (method === "POST" || method === "GET")) {
+      const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
+      const allowedTokens = new Set([
+        process.env.ADMIN_TOKEN,
+        "mstudio_ingest_secret_2026",
+        "autoseo_sec_mstudio_live_2026"
+      ].filter(Boolean));
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+
+      if (!allowedTokens.has(token)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" }));
+        return;
+      }
+
+      const apply = url.searchParams.get("apply") === "true" || url.searchParams.get("apply") === "1";
+      const summary = runCleanup(sqlite, apply);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, summary }));
       return;
     }
 
