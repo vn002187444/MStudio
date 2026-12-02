@@ -231,9 +231,14 @@ const server = http.createServer(async (req, res) => {
         const slug = slugify(data.slug || title);
         const contentMarkdown = String(data.contentMarkdown || data.content || "").trim();
         const contentHtml = String(data.contentHtml || "").trim();
+        const plainBody = (contentMarkdown || contentHtml.replace(/<[^>]*>?/g, " ").replace(/\s+/g, " ")).trim();
         const excerpt = String(data.excerpt || data.seo?.metaDescription || "").trim().slice(0, 500);
-        if (!title || !slug || (!contentMarkdown && !contentHtml)) {
+        if (!title || !slug || !plainBody) {
           return sendJson(res, 400, { success: false, error: "Missing required fields: title, slug, contentMarkdown/contentHtml" });
+        }
+        const wordCount = plainBody.split(/\s+/).filter(Boolean).length;
+        if (wordCount < 60) {
+          return sendJson(res, 422, { success: false, error: `QualityGate: article body too short (${wordCount} words < 60)` });
         }
 
         const nowIso = new Date().toISOString();

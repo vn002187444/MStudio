@@ -83,24 +83,43 @@ async function callGemini(apiKey, prompt) {
   }
 
   const data = await res.json();
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("Empty response from Gemini API");
-  return JSON.parse(text);
+  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) throw new Error("Empty response from Gemini API");
+  const cleanJson = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  return JSON.parse(cleanJson);
+}
+
+function decodeHtmlEntities(str) {
+  if (!str) return "";
+  const map = {
+    "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&#39;": "'",
+    "&nbsp;": " ", "&mdash;": "—", "&ndash;": "–", "&hellip;": "…",
+    "&#8216;": "'", "&#8217;": "'", "&#8220;": '"', "&#8221;": '"', "&#038;": "&"
+  };
+  const once = (s) =>
+    s.replace(/&(?:[a-z\d]+|#\d+|#x[a-f\d]+);/gi, (ent) => {
+      const lower = ent.toLowerCase();
+      if (map[lower]) return map[lower];
+      if (lower.startsWith("&#x")) {
+        const c = parseInt(lower.slice(3, -1), 16);
+        return !isNaN(c) && c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : ent;
+      }
+      if (lower.startsWith("&#")) {
+        const c = parseInt(lower.slice(2, -1), 10);
+        return !isNaN(c) && c > 0 && c <= 0x10ffff ? String.fromCodePoint(c) : ent;
+      }
+      return ent;
+    });
+  return once(once(str));
 }
 
 function sanitizePlainText(str) {
   if (!str) return "";
-  return str
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&nbsp;/gi, " ")
+  const decoded = decodeHtmlEntities(str);
+  const stripped = decoded
     .replace(/<[^>]*>?/g, " ")
-    .replace(/https?:\/\/news\.google\.com\/rss\/articles\/\S+/gi, "")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/https?:\/\/news\.google\.com\/rss\/articles\/\S+/gi, "");
+  return decodeHtmlEntities(stripped).replace(/\s+/g, " ").trim();
 }
 
 function truncateCleanly(text, maxLen = 280) {
@@ -228,7 +247,8 @@ HÃY DỊCH VÀ VIẾT LẠI HOÀN CHỈNH THÀNH 100% TIẾNG VIỆT CHUẨN B�
       const translatedParas = [];
       for (const p of paragraphs) {
         if (p.trim().length > 0) {
-          const trans = await translateToVietnamese(p.slice(0, 1000));
+          const safeChunk = truncateCleanly(p, 1000).replace(/\.\.\.$/, "");
+          const trans = await translateToVietnamese(safeChunk);
           translatedParas.push(trans);
         }
       }

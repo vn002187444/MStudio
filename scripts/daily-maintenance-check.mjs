@@ -80,11 +80,14 @@ async function auditArticles() {
     let htmlLeaks = 0;
     let boilerplateCount = 0;
     let duplicateParaCount = 0;
+    let summaryEqualsBodyCount = 0;
+    let nonVietnameseCount = 0;
     let thinCount = 0;
     let unsplashFallbackCount = 0;
     const seenTitles = new Set();
     let duplicateTitles = 0;
     const categoryCounts = {};
+    const VIET_REGEX = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/gi;
 
     for (const a of rows) {
       const title = (a.title || '').trim();
@@ -100,12 +103,20 @@ async function auditArticles() {
       if (/Diễn biến trọng tâm sự kiện|Thông tin chi tiết và xác minh nguồn tin/i.test(body)) {
         boilerplateCount++;
       }
-      const bodyParas = body.split(/\n---\n/)[0].split(/\n{2,}/).map(p => p.trim().toLowerCase().replace(/\s+/g, ' ')).filter(p => p.length > 30 && !p.startsWith('##'));
+      const bodyOnly = body.split(/\n---\n/)[0].trim();
+      const bodyParas = bodyOnly.split(/\n{2,}/).map(p => p.trim().toLowerCase().replace(/\s+/g, ' ')).filter(p => p.length > 30 && !p.startsWith('##'));
       if (new Set(bodyParas).size < bodyParas.length) {
         duplicateParaCount++;
       }
-      const bodyWords = body.split(/\n---\n/)[0].trim().split(/\s+/).filter(Boolean).length;
-      if (bodyWords < 50) {
+      if (bodyOnly.toLowerCase() === summary.trim().toLowerCase()) {
+        summaryEqualsBodyCount++;
+      }
+      const vietMatches = (title + ' ' + bodyOnly).match(VIET_REGEX);
+      if (!vietMatches || vietMatches.length < 3) {
+        nonVietnameseCount++;
+      }
+      const bodyWords = bodyOnly.split(/\s+/).filter(Boolean).length;
+      if (bodyWords < 60) {
         thinCount++;
       }
       if ((a.heroImageUrl || '').includes('images.unsplash.com')) {
@@ -114,6 +125,16 @@ async function auditArticles() {
       const normTitle = title.toLowerCase();
       if (seenTitles.has(normTitle)) duplicateTitles++;
       else seenTitles.add(normTitle);
+    }
+
+    const qualityFailed =
+      htmlLeaks > 0 ||
+      duplicateParaCount > 0 ||
+      nonVietnameseCount > 0 ||
+      summaryEqualsBodyCount > 0 ||
+      thinCount > 0;
+    if (qualityFailed) {
+      process.exitCode = 1;
     }
 
     console.log(`📊 Sampled Published Articles (BKNS SSD): ${rows.length}`);
@@ -125,7 +146,9 @@ async function auditArticles() {
     console.log(`   - HTML / Google News Link Leaks: ${htmlLeaks}/${rows.length} ${htmlLeaks > 0 ? '❌ FAIL' : '✅ PASS'}`);
     console.log(`   - Robotic Boilerplate Fallback: ${boilerplateCount}/${rows.length} ${boilerplateCount > 0 ? '⚠️ WARN' : '✅ PASS'}`);
     console.log(`   - Duplicate Paragraphs in Body: ${duplicateParaCount}/${rows.length} ${duplicateParaCount > 0 ? '❌ FAIL' : '✅ PASS'}`);
-    console.log(`   - Thin Articles (<50 words): ${thinCount}/${rows.length} ${thinCount > 0 ? '⚠️ WARN' : '✅ PASS'}`);
+    console.log(`   - Summary Equals Body Only: ${summaryEqualsBodyCount}/${rows.length} ${summaryEqualsBodyCount > 0 ? '❌ FAIL' : '✅ PASS'}`);
+    console.log(`   - Non-Vietnamese Articles: ${nonVietnameseCount}/${rows.length} ${nonVietnameseCount > 0 ? '❌ FAIL' : '✅ PASS'}`);
+    console.log(`   - Thin Articles (<60 words): ${thinCount}/${rows.length} ${thinCount > 0 ? '❌ FAIL' : '✅ PASS'}`);
     console.log(`   - Duplicate Titles: ${duplicateTitles} ${duplicateTitles > 0 ? '⚠️ WARN' : '✅ PASS'}`);
     console.log(`   - Unsplash Fallback Images: ${unsplashFallbackCount}/${rows.length}`);
     console.log(`   - Category Distribution:`, JSON.stringify(categoryCounts));
@@ -133,7 +156,7 @@ async function auditArticles() {
     return {
       total: rows.length,
       last24h: recent.length,
-      quality: { htmlLeaks, boilerplateCount, duplicateParaCount, thinCount, duplicateTitles, unsplashFallbackCount, categoryCounts },
+      quality: { htmlLeaks, boilerplateCount, duplicateParaCount, summaryEqualsBodyCount, nonVietnameseCount, thinCount, duplicateTitles, unsplashFallbackCount, categoryCounts },
       latest: rows[0] ? { title: rows[0].title, slug: rows[0].slug, date: rows[0].updatedAt || rows[0].createdAt } : null
     };
   } catch (err) {

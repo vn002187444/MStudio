@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { synthesizeArticle } from "./synthesizer.js";
+import { synthesizeArticle, isVietnameseText } from "./synthesizer.js";
 import { mirrorImageToS3 } from "./s3-mirror.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,12 +16,14 @@ const dbPath = path.join(__dirname, "data", "mstudio.db");
 // Category mapping helper (ordered from most specific to generic, using word boundaries)
 function resolveCategory(feedId, feedUrl, title) {
   const meta = `${feedId} ${feedUrl}`.toLowerCase();
-  const full = `${meta} ${title}`.toLowerCase();
+  const rawFull = `${feedId} ${feedUrl} ${title}`;
+  const full = rawFull.toLowerCase();
 
   if (
     meta.includes("ai-channel") ||
     meta.includes("machinelearning") ||
-    /\b(ai|artificial intelligence|openai|anthropic|claude|gemini|chatgpt|llm|machine learning|deep learning|trí tuệ nhân tạo)\b/i.test(full)
+    /\bAI\b/.test(rawFull) ||
+    /\b(artificial intelligence|openai|anthropic|claude|gemini|chatgpt|llm|machine learning|deep learning|trí tuệ nhân tạo)\b/i.test(full)
   ) {
     return "ai-channel";
   }
@@ -179,26 +181,39 @@ async function fetchArticleBody(url) {
     // Strip non-content tags before extracting paragraphs
     const cleanedHtml = html
       .replace(/<(script|style|noscript|svg|iframe|header|footer|nav|aside|form)\b[\s\S]*?<\/\1>/gi, " ");
-    const articleScope =
-      /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(cleanedHtml)?.[1] ||
-      /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(cleanedHtml)?.[1] ||
-      cleanedHtml;
 
-    const paras = [];
-    const pRegex = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
-    let m;
-    while ((m = pRegex.exec(articleScope)) !== null) {
-      const pText = stripHtml(m[1]);
-      if (
-        pText.length >= 40 &&
-        !/^(cookie|privacy|terms|subscribe|sign up|all rights reserved|đăng ký|quảng cáo|xem thêm:|bài liên quan:)/i.test(pText)
-      ) {
-        paras.push(pText);
-        if (paras.length >= 15) break;
+    const extractParas = (scopeHtml) => {
+      const list = [];
+      const pRegex = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+      let m;
+      while ((m = pRegex.exec(scopeHtml)) !== null) {
+        const pText = stripHtml(m[1]);
+        if (
+          pText.length >= 40 &&
+          !/^(cookie|privacy|terms|subscribe|sign up|all rights reserved|đăng ký|quảng cáo|xem thêm:|bài liên quan:)/i.test(pText)
+        ) {
+          list.push(pText);
+          if (list.length >= 15) break;
+        }
       }
+      return list.join("\n\n").slice(0, 4000).trim();
+    };
+
+    const candidates = [
+      ...Array.from(cleanedHtml.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article>/gi)).map((m) => m[1]),
+      /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(cleanedHtml)?.[1] || "",
+    ].filter(Boolean);
+
+    let text = "";
+    for (const scope of candidates) {
+      const extracted = extractParas(scope);
+      if (extracted.length > text.length) text = extracted;
+    }
+    if (text.length < 300) {
+      const fullExtracted = extractParas(cleanedHtml);
+      if (fullExtracted.length > text.length) text = fullExtracted;
     }
 
-    const text = paras.join("\n\n").slice(0, 4000).trim();
     return { text, imageUrl };
   } catch {
     return { text: "", imageUrl: null };
@@ -350,6 +365,14 @@ export async function runIngest(options = {}) {
   let totalDuplicates = 0;
   let failedFeeds = 0;
 
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ingested_urls (
+      url TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const checkSourceUrlStmt = db.prepare("SELECT 1 FROM ingested_urls WHERE url = ? LIMIT 1");
+  const insertSourceUrlStmt = db.prepare("INSERT OR IGNORE INTO ingested_urls (url, created_at) VALUES (?, ?)");
   const checkArticleStmt = db.prepare("SELECT id FROM articles WHERE canonical_url = ? OR slug = ? LIMIT 1");
   const checkTitleStmt = db.prepare("SELECT id FROM articles WHERE LOWER(TRIM(meta_title)) = LOWER(TRIM(?)) LIMIT 1");
   const insertStoryStmt = db.prepare(`
@@ -403,7 +426,7 @@ export async function runIngest(options = {}) {
         const slug = slugify(item.title);
         if (!slug || slug.length < 5) continue;
 
-        const existing = checkArticleStmt.get(item.url, slug);
+        const existing = checkSourceUrlStmt.get(item.url) || checkArticleStmt.get(item.url, slug);
         if (existing) {
           totalDuplicates++;
           continue;
@@ -465,11 +488,22 @@ export async function runIngest(options = {}) {
         const bodyWords = bodyContentOnly.split(/\s+/).filter(Boolean).length;
         if (bodyWords < 60) {
           console.warn(`  [!] QualityGate rejected thin article (${bodyWords} words < 60): "${finalTitle.slice(0, 60)}"`);
+          insertSourceUrlStmt.run(item.url, nowIso);
+          continue;
+        }
+        if (bodyContentOnly.toLowerCase() === finalSummary.trim().toLowerCase()) {
+          console.warn(`  [!] QualityGate rejected duplicate summary-only body: "${finalTitle.slice(0, 60)}"`);
+          insertSourceUrlStmt.run(item.url, nowIso);
+          continue;
+        }
+        if (!isVietnameseText(finalTitle) || !isVietnameseText(bodyContentOnly)) {
+          console.warn(`  [!] QualityGate rejected untranslated non-Vietnamese article: "${finalTitle.slice(0, 60)}"`);
           continue;
         }
 
         let finalSlug = slugify(finalTitle) || slug;
         if (checkArticleStmt.get(item.url, finalSlug) || checkTitleStmt.get(finalTitle)) {
+          insertSourceUrlStmt.run(item.url, nowIso);
           totalDuplicates++;
           continue;
         }
@@ -487,6 +521,7 @@ export async function runIngest(options = {}) {
           finalTitle, finalSummary, canonicalUrl, heroImage
         );
         insertRevisionStmt.run(revisionId, articleId, finalTitle, finalBody, finalSummary, nowIso);
+        insertSourceUrlStmt.run(item.url, nowIso);
 
         totalNewArticles++;
         feedNew++;
