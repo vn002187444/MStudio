@@ -150,6 +150,61 @@ function truncateCleanly(text, maxLen = 280) {
   return cut.replace(/[,;:\-–—]+$/, "").trim() + "...";
 }
 
+async function fetchArticleBody(url) {
+  if (!url || !url.startsWith("http") || url.includes("news.google.com/rss/articles")) {
+    return { text: "", imageUrl: null };
+  }
+  try {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(4500),
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7"
+      }
+    });
+    if (!res.ok) return { text: "", imageUrl: null };
+    const ct = res.headers.get("content-type") || "";
+    if (!ct.includes("html")) return { text: "", imageUrl: null };
+
+    const html = (await res.text()).slice(0, 300_000);
+    const ogMatch =
+      /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i.exec(html) ||
+      /<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i.exec(html) ||
+      /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i.exec(html);
+    const rawOgImg = ogMatch ? decodeEntities(ogMatch[1]).replace(/&amp;/g, "&").trim() : null;
+    const imageUrl = rawOgImg && rawOgImg.startsWith("http") ? rawOgImg : null;
+
+    // Strip non-content tags before extracting paragraphs
+    const cleanedHtml = html
+      .replace(/<(script|style|noscript|svg|iframe|header|footer|nav|aside|form)\b[\s\S]*?<\/\1>/gi, " ");
+    const articleScope =
+      /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(cleanedHtml)?.[1] ||
+      /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(cleanedHtml)?.[1] ||
+      cleanedHtml;
+
+    const paras = [];
+    const pRegex = /<p\b[^>]*>([\s\S]*?)<\/p>/gi;
+    let m;
+    while ((m = pRegex.exec(articleScope)) !== null) {
+      const pText = stripHtml(m[1]);
+      if (
+        pText.length >= 40 &&
+        !/^(cookie|privacy|terms|subscribe|sign up|all rights reserved|đăng ký|quảng cáo|xem thêm:|bài liên quan:)/i.test(pText)
+      ) {
+        paras.push(pText);
+        if (paras.length >= 15) break;
+      }
+    }
+
+    const text = paras.join("\n\n").slice(0, 4000).trim();
+    return { text, imageUrl };
+  } catch {
+    return { text: "", imageUrl: null };
+  }
+}
+
 function extractTag(xml, tag) {
   const cdataRegex = new RegExp(`<${tag}[^>]*><!\\[CDATA\\[([\\s\\S]*?)\\]\\]><\\/${tag}>`, "i");
   const cdataMatch = cdataRegex.exec(xml);
@@ -354,6 +409,20 @@ export async function runIngest(options = {}) {
           continue;
         }
 
+        // Enrich thin RSS snippets (< 600 chars) by fetching full article paragraphs from source URL
+        if ((item.body || "").length < 600) {
+          const fetched = await fetchArticleBody(item.url);
+          if (fetched.text && fetched.text.length > (item.body || "").length) {
+            item.body = fetched.text;
+            if ((item.summary || "").length < 100) {
+              item.summary = truncateCleanly(fetched.text, 280);
+            }
+          }
+          if (!item.imageUrl && fetched.imageUrl) {
+            item.imageUrl = fetched.imageUrl;
+          }
+        }
+
         const initialCategorySlug = resolveCategory(feed.id, feed.url, item.title);
         const storyId = crypto.randomUUID();
         const articleId = crypto.randomUUID();
@@ -394,8 +463,8 @@ export async function runIngest(options = {}) {
         }
         const bodyContentOnly = finalBody.split(/\n---\n/)[0].trim();
         const bodyWords = bodyContentOnly.split(/\s+/).filter(Boolean).length;
-        if (bodyWords < 20 && bodyContentOnly.toLowerCase() === finalTitle.toLowerCase()) {
-          console.warn(`  [!] QualityGate rejected thin stub (${bodyWords} words): "${finalTitle.slice(0, 60)}"`);
+        if (bodyWords < 60) {
+          console.warn(`  [!] QualityGate rejected thin article (${bodyWords} words < 60): "${finalTitle.slice(0, 60)}"`);
           continue;
         }
 

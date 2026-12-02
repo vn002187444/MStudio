@@ -121,8 +121,8 @@ export function runCleanup(db, apply = false) {
         const bodyWithoutFooter = cleanBody.split(/\n---\n/)[0].trim();
         const wordCount = bodyWithoutFooter.split(/\s+/).filter(Boolean).length;
 
-        // If it was a pure Google News 1-line link stub (< 25 words), retract it
-        if (hasGoogleNewsLeak && wordCount < 25) {
+        // If it was a pure Google News 1-line link stub or ultra-thin article (< 50 words), retract it
+        if ((hasGoogleNewsLeak && wordCount < 25) || wordCount < 50) {
           archivedHtmlStubs++;
           if (apply) archiveStmt.run(nowIso, row.id);
           continue;
@@ -133,6 +133,14 @@ export function runCleanup(db, apply = false) {
         if (apply && row.rev_id) {
           updateRevStmt.run(title, cleanSummary, cleanBody, row.rev_id);
           updateArticleTitleStmt.run(title, cleanSummary, nowIso, row.id);
+        }
+      } else {
+        // Also retract ultra-thin (< 50 words) articles that bypassed old gates
+        const bodyWithoutFooter = rawBody.split(/\n---\n/)[0].trim();
+        const wordCount = bodyWithoutFooter.split(/\s+/).filter(Boolean).length;
+        if (wordCount < 50) {
+          archivedHtmlStubs++;
+          if (apply) archiveStmt.run(nowIso, row.id);
         }
       }
     }
