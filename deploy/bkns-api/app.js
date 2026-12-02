@@ -282,8 +282,11 @@ const server = http.createServer(async (req, res) => {
       if (method === "DELETE" && action.startsWith("articles/")) {
         const target = decodeURIComponent(action.replace(/^articles\//, "")).trim();
         if (!target) return sendJson(res, 400, { success: false, error: "Missing article id/slug" });
-        const info = sqlite.prepare("DELETE FROM autoseo_articles WHERE id = ? OR slug = ?").run(target, target);
-        return sendJson(res, 200, { success: true, deleted: info.changes > 0, target });
+        const rawId = target.replace(/^autoseo_/, "");
+        const nowIso = new Date().toISOString();
+        const info = sqlite.prepare("DELETE FROM autoseo_articles WHERE id = ? OR id = ? OR slug = ?").run(target, `autoseo_${rawId}`, target);
+        const coreInfo = sqlite.prepare("UPDATE articles SET status = 'retracted', updated_at = ? WHERE id = ? OR slug = ?").run(nowIso, rawId, target);
+        return sendJson(res, 200, { success: true, deleted: info.changes > 0 || coreInfo.changes > 0, target });
       }
 
       return sendJson(res, 404, { success: false, error: `Unsupported action: ${action}` });
