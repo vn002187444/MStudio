@@ -170,8 +170,8 @@ async function runLighthouseAudit() {
   try {
     const reportPath = './lighthouse-daily-report.json';
     execSync(
-      `npx lighthouse ${WEB_BASE} --chrome-flags="--headless=new --no-sandbox" --output=json --output-path=${reportPath} --quiet`,
-      { cwd: process.cwd(), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 60000 }
+      `npx lighthouse ${WEB_BASE} --chrome-flags="--headless=new --no-sandbox" --output=json --output-path=${reportPath} --quiet --max-wait-for-load=45000`,
+      { cwd: process.cwd(), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 120000 }
     );
     if (fs.existsSync(reportPath)) {
       const r = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
