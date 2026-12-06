@@ -38,6 +38,22 @@ const CF_D1_DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID || '6cef0de8-cd1
 const BKNS_API_URL = process.env.BKNS_API_URL || 'https://api-mstudio.minds.io.vn';
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || 'mstudio_ingest_secret_2026';
 
+async function queryD1ViaCfCli(sql) {
+  const trimmed = sql.trim();
+  const tmpFile = path.join(os.tmpdir(), `cf_d1_batch_${Date.now()}_${Math.random().toString(36).substring(7)}.json`);
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify([{ sql: trimmed }]), 'utf8');
+    const cmd = `cf d1 query ${CF_D1_DATABASE_ID} --batch @${tmpFile}`;
+    const output = execSync(cmd, { encoding: 'utf8', timeout: 90000, stdio: ['pipe', 'pipe', 'pipe'] });
+    const jsonMatch = output.match(/\[\s*\{[\s\S]*\}\s*\]/);
+    return jsonMatch ? JSON.parse(jsonMatch[0]) : JSON.parse(output.trim());
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch (_) {}
+  }
+}
+
 async function queryD1(sql) {
   if (CF_TOKEN) {
     const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_D1_DATABASE_ID}/query`;
@@ -50,16 +66,24 @@ async function queryD1(sql) {
       body: JSON.stringify({ sql })
     });
 
-    if (!res.ok) {
-      const text = await res.text();
+    if (res.ok) {
+      const data = await res.json();
+      if (!data.success) {
+        throw new Error(`D1 Execution Error: ${JSON.stringify(data.errors)}`);
+      }
+      return data.result;
+    }
+    const text = await res.text();
+    if (res.status !== 401 && res.status !== 403 && !text.includes('"code":10000') && !text.includes('"code":9109')) {
       throw new Error(`D1 API HTTP ${res.status}: ${text}`);
     }
+    console.warn(`[D1 Sync] Direct CF token rejected (HTTP ${res.status}), falling back to cf CLI...`);
+  }
 
-    const data = await res.json();
-    if (!data.success) {
-      throw new Error(`D1 Execution Error: ${JSON.stringify(data.errors)}`);
-    }
-    return data.result;
+  try {
+    return await queryD1ViaCfCli(sql);
+  } catch (cfErr) {
+    console.warn(`[D1 Sync] cf CLI fallback failed (${cfErr.message?.split('\n')[0]}), trying wrangler CLI...`);
   }
 
   // Fallback to wrangler CLI

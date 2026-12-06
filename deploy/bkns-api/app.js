@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +14,38 @@ const dbPath = path.join(__dirname, "data", "mstudio.db");
 
 const sqlite = new DatabaseSync(dbPath);
 const d1 = createD1Adapter(sqlite);
+
+function statFileBytes(filePath) {
+  try {
+    return fs.statSync(filePath).size;
+  } catch {
+    return 0;
+  }
+}
+
+function runWalCheckpoint(reason = "manual") {
+  const walPath = `${dbPath}-wal`;
+  const walBytesBefore = statFileBytes(walPath);
+  try {
+    const row = sqlite.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() || {};
+    const walBytesAfter = statFileBytes(walPath);
+    const dbBytes = statFileBytes(dbPath);
+    const summary = {
+      reason,
+      busy: row.busy ?? 0,
+      log: row.log ?? 0,
+      checkpointed: row.checkpointed ?? 0,
+      dbBytes,
+      walBytesBefore,
+      walBytesAfter,
+    };
+    console.log(`[MStudio SQLite WAL Checkpoint:${reason}]`, JSON.stringify(summary));
+    return summary;
+  } catch (err) {
+    console.error(`[MStudio SQLite WAL Checkpoint:${reason} Error]:`, err);
+    return { reason, error: String(err), walBytesBefore, walBytesAfter: statFileBytes(walPath) };
+  }
+}
 
 const env = {
   DB: d1,
@@ -143,6 +176,7 @@ function triggerBackgroundIngest(maxFeeds, sourceLabel) {
   runIngest({ maxFeeds })
     .then((summary) => {
       lastIngestSummary = summary;
+      runWalCheckpoint(sourceLabel);
     })
     .catch((err) => console.error(`[${sourceLabel} Error]:`, err))
     .finally(() => {
@@ -338,8 +372,9 @@ const server = http.createServer(async (req, res) => {
       try {
         const summary = await runIngest({ maxFeeds });
         lastIngestSummary = summary;
+        const checkpoint = runWalCheckpoint("Admin-Ingest");
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ ok: true, summary }));
+        res.end(JSON.stringify({ ok: true, summary, checkpoint }));
       } finally {
         ingestRunning = false;
       }
@@ -364,8 +399,31 @@ const server = http.createServer(async (req, res) => {
 
       const apply = url.searchParams.get("apply") === "true" || url.searchParams.get("apply") === "1";
       const summary = runCleanup(sqlite, apply);
+      const checkpoint = apply ? runWalCheckpoint("Admin-Cleanup") : undefined;
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ ok: true, summary }));
+      res.end(JSON.stringify({ ok: true, summary, ...(checkpoint ? { checkpoint } : {}) }));
+      return;
+    }
+
+    // Admin SQLite WAL Checkpoint Endpoint (reclaims mstudio.db-wal space)
+    if (url.pathname === "/api/admin/checkpoint" && (method === "POST" || method === "GET")) {
+      const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
+      const allowedTokens = new Set([
+        process.env.ADMIN_TOKEN,
+        "mstudio_ingest_secret_2026",
+        "autoseo_sec_mstudio_live_2026"
+      ].filter(Boolean));
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+
+      if (!allowedTokens.has(token)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" }));
+        return;
+      }
+
+      const checkpoint = runWalCheckpoint("Admin-API");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: !checkpoint.error, checkpoint }));
       return;
     }
 
@@ -455,6 +513,7 @@ const server = http.createServer(async (req, res) => {
 const port = Number(process.env.PORT) || 3000;
 server.listen(port, () => {
   console.log(`[MStudio API] Listening on port ${port} (Node 24 + SQLite at ${dbPath})`);
+  runWalCheckpoint("Startup");
 
   // Autonomous background ingest while server process is active
   if (process.env.AUTO_INGEST !== "false") {
