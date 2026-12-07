@@ -31,8 +31,19 @@ function getCfToken() {
 
 const CF_TOKEN = getCfToken();
 
+async function executeD1QueryViaCfCli(sql) {
+  const flattenedSql = sql.replace(/\r?\n/g, ' ').trim();
+  const cmd = `cf d1 query ${CF_D1_DATABASE_ID} --sql "${flattenedSql.replace(/"/g, '\\"')}"`;
+  const output = execSync(cmd, { encoding: 'utf8', timeout: 90000, stdio: ['pipe', 'pipe', 'pipe'] });
+  const jsonMatch = output.match(/\[\s*\{[\s\S]*\}\s*\]/);
+  if (jsonMatch) {
+    return JSON.parse(jsonMatch[0]);
+  }
+  return JSON.parse(output.trim());
+}
+
 async function executeD1Query(sql, retries = 4) {
-  // If API token is available in env, prefer REST API
+  // If API token is available in env, prefer REST API (with cf CLI fallback on auth error)
   if (CF_TOKEN) {
     const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_D1_DATABASE_ID}/query`;
     for (let attempt = 1; attempt <= retries; attempt++) {
@@ -49,8 +60,16 @@ async function executeD1Query(sql, retries = 4) {
         await sleep(12000);
         continue;
       }
+      if (res.status === 401 || res.status === 403) {
+        console.warn(`  ⚠️ D1 API rejected token (HTTP ${res.status}), falling back to cf CLI...`);
+        return executeD1QueryViaCfCli(sql);
+      }
       if (!res.ok) {
         const text = await res.text();
+        if (text.includes('"code":10000') || text.includes('"code":9109')) {
+          console.warn(`  ⚠️ D1 API token invalid, falling back to cf CLI...`);
+          return executeD1QueryViaCfCli(sql);
+        }
         throw new Error(`D1 API HTTP ${res.status}: ${text}`);
       }
       const data = await res.json();
@@ -62,7 +81,13 @@ async function executeD1Query(sql, retries = 4) {
     throw new Error('D1 Query failed after retries due to 429 rate limit.');
   }
 
-  // Robust execution via wrangler CLI with --command & --json flag
+  try {
+    return await executeD1QueryViaCfCli(sql);
+  } catch (cfErr) {
+    console.warn(`  ⚠️ cf CLI fallback failed (${cfErr.message?.split('\n')[0]}), trying wrangler CLI...`);
+  }
+
+  // Fallback execution via wrangler CLI with --command & --json flag
   const flattenedSql = sql.replace(/\r?\n/g, ' ').replace(/"/g, '\"').trim();
   const cmd = `pnpm exec wrangler d1 execute mstudio_dev --remote --command "${flattenedSql}" --json`;
   const output = execSync(cmd, { encoding: 'utf8', timeout: 90000, stdio: ['pipe', 'pipe', 'pipe'] });

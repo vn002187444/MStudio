@@ -226,7 +226,7 @@ export function BentoMarketStrip({
 
   React.useEffect(() => {
     let isMounted = true;
-    const timer = setTimeout(() => {
+    const runFetch = () => {
       fetch("/api/market-tickers")
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
@@ -235,7 +235,14 @@ export function BentoMarketStrip({
           }
         })
         .catch(() => {});
-    }, 2500);
+    };
+    const timer = setTimeout(() => {
+      if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+        (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(runFetch, { timeout: 2000 });
+      } else {
+        runFetch();
+      }
+    }, 4200);
     return () => {
       isMounted = false;
       clearTimeout(timer);
@@ -255,7 +262,7 @@ export function BentoMarketStrip({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-3xl border border-emerald-500/30 bg-slate-900/90 [html.light_&]:bg-white/90 [html.light_&]:border-emerald-200/80 p-4 md:p-5 shadow-2xl backdrop-blur-xl transition-colors duration-300 ${className}`}
+      className={`relative overflow-hidden rounded-3xl border border-emerald-500/30 bg-slate-900/95 [html.light_&]:bg-white/95 [html.light_&]:border-emerald-200/80 p-4 md:p-5 shadow-2xl transition-colors duration-300 ${className}`}
     >
       <AmbientGlow color="rgba(16, 185, 129, 0.15)" size={200} className="-top-12 -left-12" />
 

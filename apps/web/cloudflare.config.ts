@@ -8,6 +8,13 @@ export default defineConfig({
     compatibilityDate: "2026-10-07",
     compatibilityFlags: ["nodejs_compat"],
     assets: { notFoundHandling: "none" },
+    observability: {
+      enabled: true,
+      logs: {
+        enabled: true,
+        invocationLogs: true,
+      },
+    },
     env: {
       ASSETS: bindings.assets(),
       IMAGES: bindings.images(),

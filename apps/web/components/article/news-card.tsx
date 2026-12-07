@@ -23,10 +23,12 @@ export function LeadStoryCard({
   article,
   layout = "auto",
   className = "",
+  priority = false,
 }: {
   article: PublishedArticleRecord;
   layout?: "horizontal" | "vertical" | "auto";
   className?: string;
+  priority?: boolean;
 }) {
   const url = `/bai-viet/${article.slug || article.id}`;
   const categoryLabel = (article.categorySlug && CATEGORY_NAMES[article.categorySlug]) || "Tiêu điểm";
@@ -54,7 +56,8 @@ export function LeadStoryCard({
           src={getArticleImageUrl(article, 800)}
           fallbackSrc={getFallbackImageUrl(article.categorySlug)}
           alt=""
-          loading="lazy"
+          loading={priority ? "eager" : "lazy"}
+          fetchPriority={priority ? "high" : undefined}
           className="w-full h-full object-cover opacity-85 group-hover:opacity-100 transition-all duration-700 group-hover:scale-105"
         />
 

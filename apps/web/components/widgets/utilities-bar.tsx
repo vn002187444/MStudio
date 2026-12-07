@@ -40,7 +40,7 @@ export function UtilitiesBar() {
       }),
     );
 
-    const timer = setTimeout(() => {
+    const runLiveFetch = () => {
       // 1. Open-Meteo API
       fetch(
         "https://api.open-meteo.com/v1/forecast?latitude=21.0285&longitude=105.8542&current_weather=true",
@@ -70,7 +70,15 @@ export function UtilitiesBar() {
           }
         })
         .catch(() => {});
-    }, 2500);
+    };
+
+    const timer = setTimeout(() => {
+      if (typeof window !== "undefined" && "requestIdleCallback" in window) {
+        (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(runLiveFetch, { timeout: 2000 });
+      } else {
+        runLiveFetch();
+      }
+    }, 4200);
 
     return () => clearTimeout(timer);
   }, []);
@@ -89,7 +97,7 @@ export function UtilitiesBar() {
   return (
     <aside
       aria-label="Thanh tiện ích và thị trường trực tiếp"
-      className="utilities-bar bg-[#07080B]/95 [html.light_&]:bg-slate-50 border-b border-white/10 [html.light_&]:border-slate-200 text-xs text-slate-300 [html.light_&]:text-slate-600 py-1.5 px-4 backdrop-blur-md relative z-40 transition-colors"
+      className="utilities-bar bg-[#07080B]/95 [html.light_&]:bg-slate-50 border-b border-white/10 [html.light_&]:border-slate-200 text-xs text-slate-300 [html.light_&]:text-slate-600 py-1.5 px-4 relative z-40 transition-colors"
     >
       <div className="max-w-7xl 2xl:max-w-[1536px] 3xl:max-w-[1680px] mx-auto flex justify-between items-center flex-nowrap gap-2 h-[32px] overflow-hidden">
         {/* Left side: Date, Weather & Marquee Ticker */}

@@ -2,6 +2,12 @@
   "name": "mstudio-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-08",
+  "routes": [
+    {
+      "pattern": "api.mstudio.minds.io.vn",
+      "custom_domain": true
+    }
+  ],
   "vars": {
     "ENVIRONMENT": "production",
     "LOG_LEVEL": "info",

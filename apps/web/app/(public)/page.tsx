@@ -62,7 +62,9 @@ export default async function PublicHomePage() {
   try {
     // Consolidate into a single batched fetch (16 items keeps initial HTML/RSC compact and fast)
     const latestData = await fetchLatest(16);
-    const articles = Array.isArray(latestData?.rows) ? latestData.rows : [];
+    const rawArticles = Array.isArray(latestData?.rows) ? latestData.rows : [];
+    // Strip unused body text so RSC payload and Worker CPU stay minimal on list views
+    const articles = rawArticles.map((a) => ({ ...a, body: "" }));
 
     const techArticles = articles.filter(a => a.categorySlug === "cong-nghe" || a.categorySlug === "ai-channel");
     const darkArticles = articles.filter(a => a.categorySlug === "goc-toi" || a.categorySlug === "the-gioi");
@@ -118,9 +120,9 @@ export default async function PublicHomePage() {
       </section>
 
       {/* ── 2. Stories Rail 24h for Fast Glance ── */}
-      <div className="border-b border-white/10 [html.light_&]:border-slate-200 bg-slate-950/90 [html.light_&]:bg-white/90 backdrop-blur-md">
+      <div className="border-b border-white/10 [html.light_&]:border-slate-200 bg-slate-950/95 [html.light_&]:bg-white/95">
         <div className="container-content max-w-[var(--container)] mx-auto">
-          <StoriesRail articles={articles} />
+          <StoriesRail articles={articles.slice(0, 6)} />
         </div>
       </div>
 
@@ -143,7 +145,7 @@ export default async function PublicHomePage() {
             <div className="bento-grid-363 items-stretch">
               
               {/* ── Cột 1 (Trái: 3 cols / 25%): Tin nhanh 24/7, AI Benchmark mini ── */}
-              <div className="bento-col-3 bg-slate-900/90 backdrop-blur-xl border border-white/10 p-5 rounded-3xl shadow-xl flex flex-col justify-start space-y-6">
+              <div className="bento-col-3 bg-slate-900/95 border border-white/10 p-5 rounded-3xl shadow-xl flex flex-col justify-start space-y-6">
                 <div className="space-y-4">
                   {/* Realtime Fast News Stream Header */}
                   <div>
@@ -199,7 +201,7 @@ export default async function PublicHomePage() {
               <div className="bento-col-6 p-0 overflow-visible bg-transparent border-none flex flex-col justify-between">
                 {/* Primary Lead Story Card */}
                 {heroArticle ? (
-                  <LeadStoryCard article={heroArticle} layout="vertical" />
+                  <LeadStoryCard article={heroArticle} layout="vertical" priority />
                 ) : (
                   <div className="h-full flex items-center justify-center p-8 bg-slate-900/60 rounded-[var(--bento-radius-outer)] border border-white/10">
                     <p className="text-slate-400">Đang cập nhật bài viết mới nhất…</p>
@@ -217,11 +219,11 @@ export default async function PublicHomePage() {
               </div>
 
               {/* ── Cột 3 (Phải: 3 cols / 25%): Tiêu điểm biên tập, Quick tags, Crisis Timeline ── */}
-              <div className="bento-col-3 bg-slate-900/90 backdrop-blur-xl border border-white/10 p-5 rounded-3xl shadow-xl flex flex-col justify-start space-y-6">
+              <div className="bento-col-3 bg-slate-900/95 border border-white/10 p-5 rounded-3xl shadow-xl flex flex-col justify-start space-y-6">
                 <div>
                   <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-3">
                     <div className="flex items-center gap-2">
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
                       <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-white">
                         Tiêu Điểm Biên Tập
                       </h3>
@@ -299,7 +301,7 @@ export default async function PublicHomePage() {
 
             <div className="bento-grid-363 items-stretch">
               {/* Column 1: Công Nghệ & AI Frontier */}
-              <div className="bento-col-4 spotlight-card bg-slate-900/90 backdrop-blur-xl border border-cyan-500/30 p-5 rounded-3xl shadow-xl flex flex-col justify-between">
+              <div className="bento-col-4 spotlight-card bg-slate-900/95 border border-cyan-500/30 p-5 rounded-3xl shadow-xl flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/10">
                     <span className="text-xs font-mono font-bold uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
@@ -334,7 +336,7 @@ export default async function PublicHomePage() {
               </div>
 
               {/* Column 2: Góc Tối & Hồ Sơ Điều Tra */}
-              <div className="bento-col-4 spotlight-card bg-slate-900/90 backdrop-blur-xl border border-purple-500/30 p-5 rounded-3xl shadow-xl flex flex-col justify-between">
+              <div className="bento-col-4 spotlight-card bg-slate-900/95 border border-purple-500/30 p-5 rounded-3xl shadow-xl flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/10">
                     <span className="text-xs font-mono font-bold uppercase tracking-wider text-purple-400 flex items-center gap-1.5">
@@ -376,7 +378,7 @@ export default async function PublicHomePage() {
               </div>
 
               {/* Column 3: Kinh Doanh & Thị Trường */}
-              <div className="bento-col-4 spotlight-card bg-slate-900/90 backdrop-blur-xl border border-emerald-500/30 p-5 rounded-3xl shadow-xl flex flex-col justify-between">
+              <div className="bento-col-4 spotlight-card bg-slate-900/95 border border-emerald-500/30 p-5 rounded-3xl shadow-xl flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between pb-3 mb-4 border-b border-white/10">
                     <span className="text-xs font-mono font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
@@ -456,7 +458,7 @@ export default async function PublicHomePage() {
 
             <div className="bento-grid-363 items-start">
               {/* Main Stream (8 cols) */}
-              <div className="bento-col-8 stream-main-card bg-slate-900/90 backdrop-blur-lg border border-white/10 p-6 rounded-3xl shadow-xl">
+              <div className="bento-col-8 stream-main-card bg-slate-900/95 border border-white/10 p-6 rounded-3xl shadow-xl">
                 {mainStream.length > 0 && (
                   <div className="divide-y divide-white/10">
                     {mainStream.map((article) => (
