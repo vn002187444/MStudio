@@ -120,10 +120,61 @@ function parseMaxArticles() {
   return 2500;
 }
 
+async function repairD1LegacyOrderAndEntities() {
+  console.log('[D1 Repair] Checking bulk-touched updated_at (2026-12-02T07:57:%) and legacy HTML entities...');
+  // 1. Restore created_at ordering for legacy rows bulk-touched on 2026-12-02T07:57:%
+  for (let pass = 0; pass < 6; pass++) {
+    const res = await queryD1(
+      `UPDATE articles SET updated_at = created_at
+       WHERE id IN (
+         SELECT id FROM articles
+         WHERE updated_at LIKE '2026-12-02T07:57:%' AND created_at != updated_at
+         LIMIT 2500
+       );`
+    );
+    const changed = res[0]?.meta?.changes ?? 0;
+    if (changed > 0) {
+      console.log(`  [D1 Repair] Restored updated_at=created_at on ${changed} legacy rows (pass ${pass + 1}).`);
+    }
+    if (changed < 2500) break;
+  }
+
+  // 2. Decode common HTML entities in D1 titles/meta_title so Edge API JSON stays clean
+  const replacements = [
+    ['&amp;', '&'], ['&Acirc;', 'Â'], ['&acirc;', 'â'], ['&Ecirc;', 'Ê'], ['&ecirc;', 'ê'],
+    ['&Ocirc;', 'Ô'], ['&ocirc;', 'ô'], ['&Agrave;', 'À'], ['&agrave;', 'à'], ['&Aacute;', 'Á'], ['&aacute;', 'á'],
+    ['&Atilde;', 'Ã'], ['&atilde;', 'ã'], ['&Egrave;', 'È'], ['&egrave;', 'è'], ['&Eacute;', 'É'], ['&eacute;', 'é'],
+    ['&Igrave;', 'Ì'], ['&igrave;', 'ì'], ['&Iacute;', 'Í'], ['&iacute;', 'í'], ['&Ograve;', 'Ò'], ['&ograve;', 'ò'],
+    ['&Oacute;', 'Ó'], ['&oacute;', 'ó'], ['&Otilde;', 'Õ'], ['&otilde;', 'õ'], ['&Ugrave;', 'Ù'], ['&ugrave;', 'ù'],
+    ['&Uacute;', 'Ú'], ['&uacute;', 'ú'], ['&Yacute;', 'Ý'], ['&yacute;', 'ý'], ['&nbsp;', ' '],
+  ];
+  const buildReplaceExpr = (col) => replacements.reduce((expr, [from, to]) => `REPLACE(${expr}, ${sqlEscape(from)}, ${sqlEscape(to)})`, col);
+
+  await queryD1(
+    `UPDATE articles SET meta_title = ${buildReplaceExpr('meta_title')}, meta_description = ${buildReplaceExpr('meta_description')}
+     WHERE id IN (
+       SELECT id FROM articles
+       WHERE meta_title LIKE '%&%;%' OR meta_description LIKE '%&%;%'
+       LIMIT 1000
+     );`
+  );
+  await queryD1(
+    `UPDATE article_revisions SET title = ${buildReplaceExpr('title')}, summary = ${buildReplaceExpr('summary')}
+     WHERE id IN (
+       SELECT id FROM article_revisions
+       WHERE title LIKE '%&%;%' OR summary LIKE '%&%;%'
+       LIMIT 1000
+     );`
+  );
+  console.log('[D1 Repair] Legacy ordering & entity repair pass complete.');
+}
+
 export async function runD1Sync(options = {}) {
   const maxArticles = options.maxArticles || parseMaxArticles();
   const batchLimit = 500;
   console.log(`[D1 Sync] Starting Daily Backup Sync at ${new Date().toISOString()} (maxArticles=${maxArticles})`);
+
+  await repairD1LegacyOrderAndEntities();
 
   // 1. Check current state in Cloudflare D1
   const d1Stats = await queryD1('SELECT MAX(created_at) as max_date, COUNT(*) as total FROM articles');
@@ -132,6 +183,14 @@ export async function runD1Sync(options = {}) {
   let runningTotal = initialTotal;
   let totalSynced = 0;
   let batchNo = 0;
+
+  // If D1 fell more than 36h behind BKNS, jump to 24h ago so Edge Reader always serves fresh live news without blowing 100MB D1 limit
+  const lagMs = Date.now() - new Date(cursorDate).getTime();
+  if (Number.isFinite(lagMs) && lagMs > 36 * 3600 * 1000) {
+    const freshSince = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+    console.log(`[D1 Sync] Lag > 36h (${cursorDate}); fast-forwarding cursor to last 24h (${freshSince}) to keep D1 fresh and compact.`);
+    cursorDate = freshSince;
+  }
 
   console.log(`[D1 Sync] Current D1 articles: ${initialTotal} (Latest created_at: ${cursorDate})`);
 

@@ -346,7 +346,7 @@ export function BentoMarketStrip({
                   {t.value}
                 </span>
                 {t.name && (
-                  <span className="text-[10px] text-slate-400 [html.light_&]:text-slate-500 truncate max-w-[65px] font-medium">
+                  <span className="text-[10px] text-slate-400 [html.light_&]:text-slate-600 truncate max-w-[65px] font-medium">
                     {t.name}
                   </span>
                 )}

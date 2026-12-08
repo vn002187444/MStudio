@@ -21,13 +21,15 @@ export function ThemeSwitcher({ className = "" }: { className?: string }) {
     }
 
     const root = document.documentElement;
-    root.setAttribute("data-theme", resolvedTheme);
+    if (root.getAttribute("data-theme") !== resolvedTheme) {
+      root.setAttribute("data-theme", resolvedTheme);
+    }
     if (resolvedTheme === "light") {
-      root.classList.add("light");
-      root.classList.remove("dark");
+      if (!root.classList.contains("light")) root.classList.add("light");
+      if (root.classList.contains("dark")) root.classList.remove("dark");
     } else {
-      root.classList.add("dark");
-      root.classList.remove("light");
+      if (!root.classList.contains("dark")) root.classList.add("dark");
+      if (root.classList.contains("light")) root.classList.remove("light");
     }
   }, []);
 

@@ -5,102 +5,92 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+const ENTITY_MAP: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&apos;": "'",
+  "&#39;": "'",
+  "&nbsp;": " ",
+  "&mdash;": "—",
+  "&ndash;": "–",
+  "&hellip;": "…",
+  "&#8217;": "'",
+  "&#8216;": "'",
+  "&#8220;": '"',
+  "&#8221;": '"',
+  "&#038;": "&",
+  "&copy;": "©",
+  "&reg;": "®",
+  "&trade;": "™",
+  "&Agrave;": "À",
+  "&Aacute;": "Á",
+  "&Acirc;": "Â",
+  "&Atilde;": "Ã",
+  "&Egrave;": "È",
+  "&Eacute;": "É",
+  "&Ecirc;": "Ê",
+  "&Igrave;": "Ì",
+  "&Iacute;": "Í",
+  "&Ograve;": "Ò",
+  "&Oacute;": "Ó",
+  "&Ocirc;": "Ô",
+  "&Otilde;": "Õ",
+  "&Ugrave;": "Ù",
+  "&Uacute;": "Ú",
+  "&Yacute;": "Ý",
+  "&Ccedil;": "Ç",
+  "&Ntilde;": "Ñ",
+  "&agrave;": "à",
+  "&aacute;": "á",
+  "&acirc;": "â",
+  "&atilde;": "ã",
+  "&egrave;": "è",
+  "&eacute;": "é",
+  "&ecirc;": "ê",
+  "&igrave;": "ì",
+  "&iacute;": "í",
+  "&icirc;": "î",
+  "&iuml;": "ï",
+  "&ograve;": "ò",
+  "&oacute;": "ó",
+  "&ocirc;": "ô",
+  "&otilde;": "õ",
+  "&ugrave;": "ù",
+  "&uacute;": "ú",
+  "&yacute;": "ý",
+  "&ccedil;": "ç",
+  "&ntilde;": "ñ",
+};
+
+function decodeEntitiesOnce(text: string): string {
+  return text.replace(/&(?:[a-z\d]+|#\d+|#x[a-f\d]+);/gi, (entity) => {
+    const exact = ENTITY_MAP[entity];
+    if (exact !== undefined) return exact;
+    const lower = entity.toLowerCase();
+    const mapped = ENTITY_MAP[lower];
+    if (mapped !== undefined) return mapped;
+    if (lower.startsWith("&#x")) {
+      const code = parseInt(lower.slice(3, -1), 16);
+      if (!isNaN(code) && code > 0 && code <= 0x10ffff) {
+        return String.fromCodePoint(code);
+      }
+    } else if (lower.startsWith("&#")) {
+      const code = parseInt(lower.slice(2, -1), 10);
+      if (!isNaN(code) && code > 0 && code <= 0x10ffff) {
+        return String.fromCodePoint(code);
+      }
+    }
+    return entity;
+  });
+}
+
 export function decodeEntities(text: string): string {
   if (!text) return "";
   const unwrapped = text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
-  return unwrapped.replace(/&(?:[a-z\d]+|#\d+|#x[a-f\d]+);/gi, (entity) => {
-    const lower = entity.toLowerCase();
-    switch (lower) {
-      case "&amp;":
-        return "&";
-      case "&lt;":
-        return "<";
-      case "&gt;":
-        return ">";
-      case "&quot;":
-        return '"';
-      case "&apos;":
-      case "&#39;":
-        return "'";
-      case "&nbsp;":
-        return " ";
-      case "&mdash;":
-        return "—";
-      case "&ndash;":
-        return "–";
-      case "&hellip;":
-        return "…";
-      case "&#8217;":
-        return "'";
-      case "&#8216;":
-        return "'";
-      case "&#8220;":
-        return '"';
-      case "&#8221;":
-        return '"';
-      case "&#038;":
-        return "&";
-      case "&copy;":
-        return "©";
-      case "&reg;":
-        return "®";
-      case "&trade;":
-        return "™";
-      case "&ocirc;":
-        return "ô";
-      case "&ecirc;":
-        return "ê";
-      case "&agrave;":
-        return "à";
-      case "&aacute;":
-        return "á";
-      case "&oacute;":
-        return "ó";
-      case "&ograve;":
-        return "ò";
-      case "&otilde;":
-        return "õ";
-      case "&ugrave;":
-        return "ù";
-      case "&uacute;":
-        return "ú";
-      case "&yacute;":
-        return "ý";
-      case "&atilde;":
-        return "ã";
-      case "&acirc;":
-        return "â";
-      case "&egrave;":
-        return "è";
-      case "&eacute;":
-        return "é";
-      case "&igrave;":
-        return "ì";
-      case "&iacute;":
-        return "í";
-      case "&icirc;":
-        return "î";
-      case "&iuml;":
-        return "ï";
-      case "&ccedil;":
-        return "ç";
-      case "&ntilde;":
-        return "ñ";
-      default:
-        if (lower.startsWith("&#x")) {
-          const code = parseInt(lower.slice(3, -1), 16);
-          if (!isNaN(code) && code > 0 && code <= 0x10ffff) {
-            return String.fromCodePoint(code);
-          }
-        } else if (lower.startsWith("&#")) {
-          const code = parseInt(lower.slice(2, -1), 10);
-          if (!isNaN(code) && code > 0 && code <= 0x10ffff) {
-            return String.fromCodePoint(code);
-          }
-        }
-        return entity;
-    }
-  });
+  const pass1 = decodeEntitiesOnce(unwrapped);
+  return pass1.includes("&") ? decodeEntitiesOnce(pass1) : pass1;
 }
 
 export function cleanText(text: string): string {

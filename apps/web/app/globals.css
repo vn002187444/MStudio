@@ -1260,6 +1260,15 @@ h1 {
   contain-intrinsic-size: auto 560px;
 }
 
+.bento-col-3,
+.bento-col-4,
+.bento-col-8,
+.spotlight-card,
+.stream-main-card,
+.stream-side-card {
+  contain: layout style;
+}
+
 @media (max-width: 767px) {
   .spotlight-card,
   .stream-main-card,
@@ -1365,7 +1374,7 @@ html.light .trending-strip {
 }
 
 html.light .trending-label {
-  color: #0284C7 !important;
+  color: #0369A1 !important;
 }
 
 html.light .trending-list a {
@@ -1469,7 +1478,18 @@ html.light .text-slate-300 {
 }
 
 html.light .text-slate-400 {
-  color: #64748B !important;
+  color: #475569 !important;
+}
+
+html.light main .text-cyan-400,
+html.light main .text-cyan-400\/80,
+html.light main .text-cyan-300 {
+  color: #0369A1 !important;
+}
+
+html.light .home-hero-section .text-cyan-300,
+html.light .home-hero-section .text-cyan-400 {
+  color: #0369A1 !important;
 }
 
 html.light .border-white\/10,
@@ -1657,7 +1677,7 @@ html.light .editorial-footer .footer-cms-btn:hover {
 
 html.light .editorial-footer .footer-bottom {
   border-top-color: rgba(15, 23, 42, 0.08) !important;
-  color: #64748B !important;
+  color: #475569 !important;
 }
 
 /* ── Explicit Bento Grid 3-6-3 Desktop Column Math ── */

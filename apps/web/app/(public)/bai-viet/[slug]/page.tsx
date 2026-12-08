@@ -173,8 +173,9 @@ export async function generateMetadata({
     return { title: "Không tìm thấy | MStudio Channel", robots: { index: false, follow: false } };
   }
 
-  const title = article.metaTitle || `${article.title} | MStudio Channel`;
-  const description = cleanMetaDescription(article.metaDescription || article.summary || article.title).slice(0, 200);
+  const cleanedArticleTitle = cleanText(article.title);
+  const title = cleanText(article.metaTitle || "") || `${cleanedArticleTitle} | MStudio Channel`;
+  const description = cleanMetaDescription(cleanText(article.metaDescription || article.summary || cleanedArticleTitle)).slice(0, 200);
   const canonical = article.canonicalUrl || `${siteOrigin()}/bai-viet/${article.slug || slug}`;
   const imageUrl = article.ogImageUrl || article.heroImageUrl;
 

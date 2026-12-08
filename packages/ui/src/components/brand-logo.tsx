@@ -157,8 +157,8 @@ export function BrandLogo({
                 "px-1.5 py-0.5 rounded font-bold uppercase tracking-widest backdrop-blur-sm transition-colors",
                 sizeConfig.sub,
                 variant === "channel"
-                  ? "bg-blue-500/20 text-blue-300 border border-blue-400/30 group-hover:bg-blue-500/30"
-                  : "bg-purple-500/20 text-purple-300 border border-purple-400/30 group-hover:bg-purple-500/30"
+                  ? "bg-blue-500/20 text-blue-300 border border-blue-400/30 group-hover:bg-blue-500/30 [html.light_&]:bg-blue-100 [html.light_&]:text-blue-800 [html.light_&]:border-blue-300"
+                  : "bg-purple-500/20 text-purple-300 border border-purple-400/30 group-hover:bg-purple-500/30 [html.light_&]:bg-purple-100 [html.light_&]:text-purple-800 [html.light_&]:border-purple-300"
               )}
             >
               {variant === "channel" ? "CHANNEL" : "STUDIO"}

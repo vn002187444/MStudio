@@ -24,8 +24,13 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="vi" className="dark">
+    <html lang="vi" className="dark" suppressHydrationWarning>
       <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var m=localStorage.getItem("mstudio-theme-mode");var t=(m==="light"||m==="dark")?m:(function(){var h=new Date().getHours();return(h>=6&&h<18)?"light":"dark";})();var r=document.documentElement;r.setAttribute("data-theme",t);r.classList.toggle("light",t==="light");r.classList.toggle("dark",t!=="light");}catch(e){}})();`,
+          }}
+        />
         {/* Brand Identity: Dynamic SVG Favicon & PWA Manifest */}
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
         <link rel="apple-touch-icon" href="/favicon.svg" />
@@ -38,8 +43,6 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         {/* Preconnect & DNS-Prefetch for Core Origins */}
         <link rel="preconnect" href="https://api.mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://api.mstudio.minds.io.vn" />
-        <link rel="preconnect" href="https://api-mstudio.minds.io.vn" />
-        <link rel="dns-prefetch" href="https://api-mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://images.unsplash.com" />
 
         {/* Speculation Rules API for Instant Route Navigation (0ms click latency) */}
