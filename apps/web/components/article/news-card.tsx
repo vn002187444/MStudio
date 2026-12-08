@@ -146,7 +146,7 @@ export function CompactNewsCard({
     <article className="group flex items-start gap-4 py-4 border-b border-white/10 last:border-b-0 transition-colors hover:bg-white/[0.04] rounded-xl -mx-2 px-2.5">
       <div className="flex-1 flex flex-col gap-2 min-w-0">
         <div className="flex items-center gap-2 flex-wrap text-[11px] uppercase tracking-wider font-semibold">
-          <a href={`/${article.categorySlug || "thoi-su"}`} className="text-cyan-400 font-bold hover:underline">
+          <a href={`/${article.categorySlug || "thoi-su"}`} className="inline-flex items-center min-h-[24px] py-0.5 text-cyan-400 font-bold hover:underline">
             {categoryLabel}
           </a>
           <span className="text-slate-500">•</span>
