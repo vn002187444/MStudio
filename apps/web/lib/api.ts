@@ -4,7 +4,10 @@
  * Fallback: https://api-mstudio.minds.io.vn (BKNS Backend SQLite SSD)
  */
 export function apiBaseUrl(): string {
-  if (process.env.MSTUDIO_API_URL) {
+  if (
+    process.env.MSTUDIO_API_URL &&
+    !process.env.MSTUDIO_API_URL.includes("mstudio-api.vn002187444.workers.dev")
+  ) {
     return process.env.MSTUDIO_API_URL;
   }
   return "https://api.mstudio.minds.io.vn";
