@@ -1,3 +1,4 @@
+import { cache, Suspense } from "react";
 import type { PublishedArticleRecord } from "../../lib/contracts";
 import { fetchApi } from "../../lib/api";
 import {
@@ -29,7 +30,7 @@ interface ArticlesResponse {
   nextCursor?: { createdAt: string; id: string };
 }
 
-async function fetchLatest(limit = 24): Promise<{ rows: PublishedArticleRecord[]; nextCursor?: { createdAt: string; id: string } }> {
+const fetchLatest = cache(async (limit = 24): Promise<{ rows: PublishedArticleRecord[]; nextCursor?: { createdAt: string; id: string } }> => {
   try {
     const response = await fetchApi(`/articles?limit=${limit}`, {
       next: { revalidate: 60 },
@@ -43,7 +44,7 @@ async function fetchLatest(limit = 24): Promise<{ rows: PublishedArticleRecord[]
   } catch {
     return { rows: [] };
   }
-}
+});
 
 async function fetchCategory(category: string, limit = 4): Promise<PublishedArticleRecord[]> {
   try {
@@ -58,30 +59,37 @@ async function fetchCategory(category: string, limit = 4): Promise<PublishedArti
   }
 }
 
-export default async function PublicHomePage() {
-  try {
-    // Consolidate into a single batched fetch (16 items keeps initial HTML/RSC compact and fast)
-    const latestData = await fetchLatest(16);
-    const rawArticles = Array.isArray(latestData?.rows) ? latestData.rows : [];
-    // Strip unused body text so RSC payload and Worker CPU stay minimal on list views
-    const articles = rawArticles.map((a) => ({ ...a, body: "" }));
+async function BreakingNewsTicker() {
+  const latestData = await fetchLatest(16);
+  const rawArticles = Array.isArray(latestData?.rows) ? latestData.rows : [];
+  const breakingArticle = rawArticles.find((a) => a?.isBreaking);
+  if (!breakingArticle) return null;
+  return (
+    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 w-full max-w-4xl px-4">
+      <aside
+        aria-label="Tin nóng khẩn cấp"
+        className="glass-shell rounded-full px-4 py-2 flex items-center gap-4 border border-rose-500/30 shadow-2xl bg-slate-900/90 [html.light_&]:bg-white/95 backdrop-blur-xl"
+      >
+        <span className="bg-rose-600 text-white text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider shrink-0 shadow">
+          TIN NÓNG
+        </span>
+        <a
+          href={`/bai-viet/${breakingArticle.slug || breakingArticle.id}`}
+          className="text-white [html.light_&]:text-slate-900 hover:text-cyan-300 [html.light_&]:hover:text-cyan-700 font-semibold truncate transition-colors text-xs md:text-sm"
+        >
+          {cleanText(breakingArticle.title)}
+        </a>
+      </aside>
+    </div>
+  );
+}
 
-    const techArticles = articles.filter(a => a.categorySlug === "cong-nghe" || a.categorySlug === "ai-channel");
-    const darkArticles = articles.filter(a => a.categorySlug === "goc-toi" || a.categorySlug === "the-gioi");
-    const bizArticles = articles.filter(a => a.categorySlug === "kinh-doanh" || a.categorySlug === "kinh-te");
-    const heroArticle = articles[0];
-    const centerSubArticles = articles.slice(1, 3);
-    const fastStreamArticles = articles.slice(3, 7);
-    const editorialArticles = articles.slice(7, 10);
-    const featuredStrip = articles.slice(10, 14);
-    const mainStream = articles.slice(14);
-    const breakingArticle = articles.find((a) => a?.isBreaking);
-
+export default function PublicHomePage() {
   return (
     <main className="home-main min-h-screen bg-[#07080B] text-slate-100 [html.light_&]:bg-slate-50 [html.light_&]:text-slate-900" id="main-content">
       <h1 className="visually-hidden">MStudio Channel — Tạp chí tin tức công nghệ và đa nguồn</h1>
 
-      {/* ── 1. Editorial 3D Hero Section (Đã khôi phục hoàn chỉnh theo yêu cầu) ── */}
+      {/* ── 1. Editorial 3D Hero Section (renders synchronously on first byte for optimal LCP) ── */}
       <section className="home-hero-section relative w-full h-[40vh] min-h-[340px] md:h-[46vh] md:min-h-[380px] border-b border-white/10 [html.light_&]:border-slate-200 bg-[#07080B] [html.light_&]:bg-slate-100 overflow-hidden">
         <Hero3D className="absolute inset-0" />
 
@@ -98,26 +106,44 @@ export default async function PublicHomePage() {
           </p>
         </div>
 
-        {/* Breaking News Floating Ticker */}
-        {breakingArticle && (
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 w-full max-w-4xl px-4">
-            <aside
-              aria-label="Tin nóng khẩn cấp"
-              className="glass-shell rounded-full px-4 py-2 flex items-center gap-4 border border-rose-500/30 shadow-2xl bg-slate-900/90 [html.light_&]:bg-white/95 backdrop-blur-xl"
-            >
-              <span className="bg-rose-600 text-white text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider shrink-0 shadow">
-                TIN NÓNG
-              </span>
-              <a
-                href={`/bai-viet/${breakingArticle.slug || breakingArticle.id}`}
-                className="text-white [html.light_&]:text-slate-900 hover:text-cyan-300 [html.light_&]:hover:text-cyan-700 font-semibold truncate transition-colors text-xs md:text-sm"
-              >
-                {cleanText(breakingArticle.title)}
-              </a>
-            </aside>
-          </div>
-        )}
+        <Suspense fallback={null}>
+          <BreakingNewsTicker />
+        </Suspense>
       </section>
+
+      <Suspense
+        fallback={
+          <div className="container-content py-16 text-center text-sm text-slate-400 min-h-[600px]">
+            Đang nạp dòng tin mới nhất…
+          </div>
+        }
+      >
+        <HomeArticlesSection />
+      </Suspense>
+    </main>
+  );
+}
+
+async function HomeArticlesSection() {
+  try {
+    // Consolidate into a single batched fetch (16 items keeps initial HTML/RSC compact and fast)
+    const latestData = await fetchLatest(16);
+    const rawArticles = Array.isArray(latestData?.rows) ? latestData.rows : [];
+    // Strip unused body text so RSC payload and Worker CPU stay minimal on list views
+    const articles = rawArticles.map((a) => ({ ...a, body: "" }));
+
+    const techArticles = articles.filter(a => a.categorySlug === "cong-nghe" || a.categorySlug === "ai-channel");
+    const darkArticles = articles.filter(a => a.categorySlug === "goc-toi" || a.categorySlug === "the-gioi");
+    const bizArticles = articles.filter(a => a.categorySlug === "kinh-doanh" || a.categorySlug === "kinh-te");
+    const heroArticle = articles[0];
+    const centerSubArticles = articles.slice(1, 3);
+    const fastStreamArticles = articles.slice(3, 7);
+    const editorialArticles = articles.slice(7, 10);
+    const featuredStrip = articles.slice(10, 14);
+    const mainStream = articles.slice(14);
+
+  return (
+    <>
 
       {/* ── 2. Stories Rail 24h for Fast Glance ── */}
       <div className="border-b border-white/10 [html.light_&]:border-slate-200 bg-slate-950/95 [html.light_&]:bg-white/95">
@@ -511,18 +537,18 @@ export default async function PublicHomePage() {
 
         </div>
       </div>
-    </main>
+    </>
   );
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     console.error("[PublicHomePage Error]", errorMsg);
     return (
-      <main className="home-main min-h-screen bg-[#07080B] text-slate-100 flex items-center justify-center p-6" id="main-content">
+      <div className="min-h-[420px] flex items-center justify-center p-6">
         <div className="max-w-lg w-full rounded-3xl border border-white/10 bg-slate-900/90 backdrop-blur-xl p-8 text-center shadow-2xl">
           <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-cyan-500/10 border border-cyan-500/30 text-cyan-400 mb-5">
             <span className="text-2xl animate-spin">⟳</span>
           </div>
-          <h1 className="text-2xl font-black text-white mb-2">Đang nạp dữ liệu MStudio Channel</h1>
+          <h2 className="text-2xl font-black text-white mb-2">Đang nạp dữ liệu MStudio Channel</h2>
           <p className="text-sm text-slate-300 mb-6 leading-relaxed">
             Hệ thống đang đồng bộ dữ liệu đa nguồn. Nhấn nút bên dưới để tải lại trang.
           </p>
@@ -552,7 +578,7 @@ export default async function PublicHomePage() {
             <a href="/the-gioi" className="text-slate-400 hover:text-cyan-400">#ThếGiới</a>
           </div>
         </div>
-      </main>
+      </div>
     );
   }
 }

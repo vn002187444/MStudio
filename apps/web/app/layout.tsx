@@ -45,16 +45,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <link rel="dns-prefetch" href="https://api.mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://images.unsplash.com" />
 
-        {/* Speculation Rules API for Instant Route Navigation (0ms click latency) */}
+        {/* Speculation Rules API for Instant Article Navigation on hover/pointerdown */}
         <script
           type="speculationrules"
           dangerouslySetInnerHTML={{
             __html: JSON.stringify({
               prefetch: [
-                {
-                  source: "list",
-                  urls: ["/danh-cho-ban", "/chu-de"],
-                },
                 {
                   source: "document",
                   where: {

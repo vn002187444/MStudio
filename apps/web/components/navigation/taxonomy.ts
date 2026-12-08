@@ -35,25 +35,34 @@ interface CategoryApiRow {
 
 import { apiBaseUrl, fetchApi } from "../../lib/api";
 
+let cachedNav: { items: TaxonomyItem[]; expiresAt: number } | null = null;
+
 /**
  * MST-072: nav lấy từ GET /categories (DB-backed, MST-071), fallback về
  * primaryNav hardcode khi API lỗi — không vỡ trang. Revalidate 5 phút
  * (taxonomy đổi hiếm, giữ free-tier).
  */
 export async function fetchPrimaryNav(): Promise<TaxonomyItem[]> {
+  if (cachedNav && Date.now() < cachedNav.expiresAt) {
+    return cachedNav.items;
+  }
   try {
     const response = await fetchApi(`/categories`, {
       next: { revalidate: 300 },
     });
-    if (!response.ok) return primaryNav;
+    if (!response.ok) return cachedNav?.items ?? primaryNav;
     const payload = (await response.json()) as { categories?: CategoryApiRow[] };
     if (!Array.isArray(payload.categories) || payload.categories.length === 0) {
-      return primaryNav;
+      return cachedNav?.items ?? primaryNav;
     }
-    return payload.categories
+    const items = payload.categories
       .filter((row) => row.status === "active" && /^[a-z0-9-]+$/.test(row.slug))
       .map((row) => ({ href: `/${row.slug}`, label: row.labelVi }));
+    if (items.length > 0) {
+      cachedNav = { items, expiresAt: Date.now() + 5 * 60 * 1000 };
+    }
+    return items;
   } catch {
-    return primaryNav;
+    return cachedNav?.items ?? primaryNav;
   }
 }
