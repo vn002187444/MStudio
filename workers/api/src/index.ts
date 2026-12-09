@@ -521,6 +521,48 @@ app.get("/recommendations", async (c) => {
   return c.json({ candidates });
 });
 
+async function withEdgeCache(
+  c: { req: { url: string; raw: Request }; executionCtx?: { waitUntil?: (p: Promise<unknown>) => void } },
+  maxAge: number,
+  sMaxAge: number,
+  handler: () => Promise<Response>,
+): Promise<Response> {
+  const hasAuth = Boolean(c.req.raw.headers.get("authorization"));
+  const edgeCache =
+    !hasAuth && typeof caches !== "undefined"
+      ? (caches as unknown as { default?: Cache }).default
+      : undefined;
+  const cacheKey = edgeCache ? new Request(c.req.url, { method: "GET" }) : undefined;
+
+  if (edgeCache && cacheKey) {
+    const cached = await edgeCache.match(cacheKey);
+    if (cached) return cached;
+  }
+
+  const res = await handler();
+  if (res.status === 200 && !hasAuth) {
+    const headers = new Headers(res.headers);
+    headers.set(
+      "Cache-Control",
+      `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=300`,
+    );
+    const cacheable = new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers,
+    });
+    if (edgeCache && cacheKey) {
+      try {
+        c.executionCtx?.waitUntil?.(edgeCache.put(cacheKey, cacheable.clone()));
+      } catch {
+        // Ignore when running outside Worker ExecutionContext (e.g., unit tests)
+      }
+    }
+    return cacheable;
+  }
+  return res;
+}
+
 app.get("/articles", async (c) => {
   const url = new URL(c.req.url);
   const pagination = validatePagination(url.searchParams);
@@ -531,12 +573,15 @@ app.get("/articles", async (c) => {
       pagination.errors,
     );
   }
+  const includeBody = url.searchParams.get("fields") === "full";
   const idsParam = url.searchParams.get("ids");
   if (idsParam) {
     const ids = idsParam.split(",").filter(Boolean);
     if (ids.length > 0) {
-      const rows = await getPublishedArticlesByIds(c.env.DB, ids);
-      return c.json({ rows });
+      return withEdgeCache(c, 30, 60, async () => {
+        const rows = await getPublishedArticlesByIds(c.env.DB, ids);
+        return c.json({ rows });
+      });
     }
   }
 
@@ -545,11 +590,14 @@ app.get("/articles", async (c) => {
 
   if (statusParam === null && statusesParam === null) {
     const categorySlug = url.searchParams.get("category") ?? undefined;
-    const page = await listPublishedArticles(c.env.DB, {
-      ...pagination.value,
-      categorySlug,
+    return withEdgeCache(c, 30, 60, async () => {
+      const page = await listPublishedArticles(c.env.DB, {
+        ...pagination.value,
+        categorySlug,
+        includeBody,
+      });
+      return c.json(page);
     });
-    return c.json(page);
   }
 
   // Editorial queue (CMS nội bộ): yêu cầu Editor+ — reader surfaces
@@ -625,14 +673,16 @@ app.get("/articles/counts", async (c) => {
 
 app.get("/articles/:id", async (c) => {
   const id = c.req.param("id");
-  const article = await getPublishedArticle(c.env.DB, id);
-  if (!article) {
-    throw notFound(
-      "ARTICLE_NOT_FOUND",
-      `article ${id} not found or not published`,
-    );
-  }
-  return c.json({ article });
+  return withEdgeCache(c, 60, 120, async () => {
+    const article = await getPublishedArticle(c.env.DB, id);
+    if (!article) {
+      throw notFound(
+        "ARTICLE_NOT_FOUND",
+        `article ${id} not found or not published`,
+      );
+    }
+    return c.json({ article });
+  });
 });
 
 app.patch(

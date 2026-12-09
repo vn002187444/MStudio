@@ -582,12 +582,23 @@ export async function getPublishedArticle(
   const placeholders = READER_VISIBLE_STATUSES.map(
     () => "?",
   ).join(", ");
-  const row = await db
+  const isUuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier);
+  const primaryCol = isUuidLike ? "a.id" : "a.slug";
+  const secondaryCol = isUuidLike ? "a.slug" : "a.id";
+  let row = await db
     .prepare(
-      `${PUBLISHED_ARTICLE_SELECT} WHERE (a.id = ? OR a.slug = ?) AND a.status IN (${placeholders})`,
+      `${PUBLISHED_ARTICLE_SELECT} WHERE ${primaryCol} = ? AND a.status IN (${placeholders}) LIMIT 1`,
     )
-    .bind(identifier, identifier, ...READER_VISIBLE_STATUSES)
+    .bind(identifier, ...READER_VISIBLE_STATUSES)
     .first<PublishedArticleRowRaw>();
+  if (!row) {
+    row = await db
+      .prepare(
+        `${PUBLISHED_ARTICLE_SELECT} WHERE ${secondaryCol} = ? AND a.status IN (${placeholders}) LIMIT 1`,
+      )
+      .bind(identifier, ...READER_VISIBLE_STATUSES)
+      .first<PublishedArticleRowRaw>();
+  }
   if (!row) return undefined;
   // Lineage sources: story -> story_sources -> raw_items -> sources.
   // Index theo story_id (story_sources PK/UNIQUE đầu là story_id) — một
@@ -688,42 +699,61 @@ export async function getPublishedArticlesByIds(
 
 export async function listPublishedArticles(
   db: D1Database,
-  input: PageInput & { categorySlug?: string } = {},
+  input: PageInput & { categorySlug?: string; includeBody?: boolean } = {},
 ): Promise<PagedRows<PublishedArticleRecord>> {
   const limit = pageSize(input.limit);
-  const placeholders = READER_VISIBLE_STATUSES.map(
-    () => "?",
-  ).join(", ");
-  let base = `${PUBLISHED_ARTICLE_SELECT}
-    WHERE a.status IN (${placeholders})`;
-  const baseParams: unknown[] = [...READER_VISIBLE_STATUSES];
+  const includeBody = input.includeBody !== false;
+  const branchParams: unknown[] = [];
 
-  if (input.categorySlug) {
-    base += ` AND a.category_slug = ?`;
-    baseParams.push(input.categorySlug);
-  }
+  const branches = READER_VISIBLE_STATUSES.map((status) => {
+    const conditions: string[] = [];
+    if (input.categorySlug) {
+      conditions.push("category_slug = ?");
+      branchParams.push(input.categorySlug);
+    }
+    conditions.push("status = ?");
+    branchParams.push(status);
+    if (input.cursor) {
+      conditions.push("(updated_at, id) < (?, ?)");
+      branchParams.push(input.cursor.createdAt, input.cursor.id);
+    }
+    branchParams.push(limit + 1);
+    return `SELECT id FROM articles WHERE ${conditions.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+  });
 
-  const order = `ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`;
-  const rows = input.cursor
-    ? (
-        await db
-          .prepare(
-            `${base} AND (a.updated_at, a.id) < (?, ?) ${order}`,
-          )
-          .bind(
-            ...baseParams,
-            input.cursor.createdAt,
-            input.cursor.id,
-            limit + 1,
-          )
-          .all<PublishedArticleRowRaw>()
-      ).results
-    : (
-        await db
-          .prepare(`${base} ${order}`)
-          .bind(...baseParams, limit + 1)
-          .all<PublishedArticleRowRaw>()
-      ).results;
+  const unionSql = branches.map((b) => `SELECT id FROM (${b})`).join(" UNION ALL ");
+  const bodySelect = includeBody ? "r.body AS body" : "'' AS body";
+
+  const sql = `
+    SELECT a.id AS id, a.story_id AS storyId, a.status AS status,
+           a.published_revision_id AS publishedRevisionId,
+           a.slug AS slug, a.category_slug AS categorySlug,
+           a.hero_image_url AS heroImageUrl,
+           a.video_url AS videoUrl,
+           a.meta_title AS metaTitle,
+           a.meta_description AS metaDescription,
+           a.canonical_url AS canonicalUrl,
+           a.og_image_url AS ogImageUrl,
+           a.keywords AS keywords,
+           a.source_count AS sourceCount,
+           a.quality_score AS qualityScore,
+           a.is_breaking AS isBreaking,
+           a.is_trending AS isTrending,
+           a.updated_at AS updatedAt, a.created_at AS createdAt,
+           r.title AS title, ${bodySelect}, r.summary AS summary
+    FROM (${unionSql}) top_ids
+    JOIN articles a ON a.id = top_ids.id
+    JOIN article_revisions r ON r.id = a.published_revision_id
+    ORDER BY a.updated_at DESC, a.id DESC
+    LIMIT ?
+  `;
+
+  const rows = (
+    await db
+      .prepare(sql)
+      .bind(...branchParams, limit + 1)
+      .all<PublishedArticleRowRaw>()
+  ).results;
 
   const mapped = rows.map((row) => ({
     id: row.id,

@@ -131,8 +131,8 @@ const getCachedArticle = cache(async (slug: string): Promise<PublishedArticle | 
 async function fetchRelatedArticles(articleId: string, currentCategory?: string) {
   try {
     const url = currentCategory
-      ? `/articles?category=${encodeURIComponent(currentCategory)}&limit=4`
-      : `/articles?limit=4`;
+      ? `/articles?category=${encodeURIComponent(currentCategory)}&limit=4&fields=summary`
+      : `/articles?limit=4&fields=summary`;
     const response = await fetchApi(url).catch(() => null);
     if (response && response.ok) {
       const data = (await response.json()) as { rows?: PublishedArticle[] };
@@ -218,9 +218,14 @@ function normalizeArticleText(raw?: string): string {
 }
 
 function formatInlineMarkdown(text: string): string {
-  let out = renderMarkdownLinks(text);
-  out = out.replace(/\*\*([^*]+)\*\*/g, "<strong class='font-bold text-slate-100 [html.light_&]:text-slate-900'>$1</strong>");
-  out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em class='italic text-slate-300 [html.light_&]:text-slate-700'>$1</em>");
+  if (!text.includes("[") && !text.includes("*")) return text;
+  let out = text.includes("[") ? renderMarkdownLinks(text) : text;
+  if (out.includes("**")) {
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong class='font-bold text-slate-100 [html.light_&]:text-slate-900'>$1</strong>");
+  }
+  if (out.includes("*")) {
+    out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em class='italic text-slate-300 [html.light_&]:text-slate-700'>$1</em>");
+  }
   return out;
 }
 
@@ -233,9 +238,7 @@ function formatSummaryMarkdown(raw: string): string {
   return formatInlineMarkdown(text);
 }
 
-function BodyWithToc({ body }: { body: string }) {
-  const cleanBody = normalizeArticleText(body);
-  const headings = extractHeadings(cleanBody);
+function BodyWithToc({ cleanBody, headings }: { cleanBody: string; headings: ReturnType<typeof extractHeadings> }) {
   const rawSections = cleanBody.split(/\n{2,}/);
   let headingCursor = 0;
 
@@ -320,8 +323,18 @@ function BodyWithToc({ body }: { body: string }) {
   );
 }
 
-function ArticleBody({ body, summary }: { body?: string; summary?: string }) {
-  let cleanBody = normalizeArticleText(body || "");
+function ArticleBody({
+  cleanBody: initialCleanBody,
+  blocks,
+  headings,
+  summary,
+}: {
+  cleanBody: string;
+  blocks?: ArticleBlock[];
+  headings: ReturnType<typeof extractHeadings>;
+  summary?: string;
+}) {
+  let cleanBody = initialCleanBody;
 
   // Deduplication guard: Loại bỏ phần mở đầu trùng lặp với summary (kể cả bọc trong **)
   // để độc giả không bị đọc lặp lại nội dung đã có trong box Tóm tắt cốt lõi phía trên
@@ -353,14 +366,7 @@ function ArticleBody({ body, summary }: { body?: string; summary?: string }) {
     );
   }
 
-  let blocks: ArticleBlock[] | undefined = undefined;
-  try {
-    blocks = parseArticleBlocksBody(cleanBody);
-  } catch {
-    blocks = undefined;
-  }
-
-  if (!blocks) return <BodyWithToc body={cleanBody} />;
+  if (!blocks) return <BodyWithToc cleanBody={cleanBody} headings={headings} />;
   return (
     <section aria-labelledby="article-body-heading" className="article-body-content">
       <h2 id="article-body-heading" className="sr-only">
@@ -512,7 +518,7 @@ export default async function ArticlePage({
               )}
 
               {/* Body */}
-              <ArticleBody body={article.body} summary={article.summary} />
+              <ArticleBody cleanBody={cleanBody} blocks={blocks} headings={headings} summary={article.summary} />
 
               {/* Sources */}
               <div className="mt-8 pt-6 border-t border-white/10 [html.light_&]:border-slate-200">

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
 // 🛑 Danh sách scraper bot càn quét quá khích cần chặn đứng ngay lập tức tại Edge
-const BLOCKED_BOT_REGEX = /Reflectionbot|Bytespider|PetalBot|Amazonbot/i;
+const BLOCKED_BOT_REGEX = /Reflectionbot|Bytespider|PetalBot|Amazonbot|SemrushBot|AhrefsBot|MJ12bot|DotBot|BLEXBot|DataForSeoBot|MegaIndex|SerpstatBot/i;
 
 // 🟢 Danh sách AI Search & SEO Indexers chính thống được chào đón
 const ALLOWED_AI_SEARCH_BOT_REGEX = /GPTBot|OAI-SearchBot|ClaudeBot|PerplexityBot|Applebot|Googlebot|Bingbot/i;
