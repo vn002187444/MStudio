@@ -1495,3 +1495,19 @@ test("scheduled worker prunes log records older than 30 days", async () => {
     close();
   }
 });
+
+test("GET /categories sets edge cache headers to protect D1 read quota", async () => {
+  const { env, close } = await setup();
+  try {
+    const response = await worker.fetch(
+      request("/categories"),
+      env,
+      context() as unknown as ExecutionContext,
+    );
+    assert.equal(response.status, 200);
+    const cacheControl = response.headers.get("Cache-Control");
+    assert.ok(cacheControl?.includes("s-maxage=600"), `unexpected Cache-Control: ${cacheControl}`);
+  } finally {
+    close();
+  }
+});

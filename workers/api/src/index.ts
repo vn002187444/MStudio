@@ -840,13 +840,17 @@ app.get("/stats/summary", async (c) => {
 // mới nhất trước, limit 50. Public như GET /articles list — chỉ
 // metadata aggregate (storyId, count, statuses, title mới nhất).
 app.get("/stories", async (c) => {
-  const rows = await listStoryAggregates(c.env.DB);
-  return c.json({ rows });
+  return withEdgeCache(c, 60, 120, async () => {
+    const rows = await listStoryAggregates(c.env.DB);
+    return c.json({ rows });
+  });
 });
 
 app.get("/categories", async (c) => {
-  const categories = await listActiveCategories(c.env.DB);
-  return c.json({ categories });
+  return withEdgeCache(c, 300, 600, async () => {
+    const categories = await listActiveCategories(c.env.DB);
+    return c.json({ categories });
+  });
 });
 
 app.get("/sources", async (c) => {
@@ -1406,7 +1410,11 @@ app.onError((error, c) => {
     logger?.warn("request_rejected", { path, code: error.code });
     return errorResponse(error);
   }
-  logger?.error("request_failed", { path, code: "INTERNAL_ERROR" });
+  logger?.error("request_failed", {
+    path,
+    code: "INTERNAL_ERROR",
+    errorMessage: error instanceof Error ? error.message : String(error),
+  });
   return errorResponse(
     new ApiError(
       "INTERNAL_ERROR",
