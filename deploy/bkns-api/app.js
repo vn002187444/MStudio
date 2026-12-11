@@ -1,18 +1,19 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import crypto from "node:crypto";
 import { createD1Adapter } from "./d1-adapter.js";
 import worker from "./worker.js";
-import { runIngest } from "./ingest.js";
 import { runCleanup } from "./cleanup-broken-articles.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
 
 const sqlite = new DatabaseSync(dbPath);
+sqlite.exec("PRAGMA busy_timeout = 5000;");
 const d1 = createD1Adapter(sqlite);
 
 function statFileBytes(filePath) {
@@ -165,6 +166,17 @@ const BLOCKED_BOT_REGEX = /Reflectionbot|Bytespider|PetalBot|Amazonbot/i;
 // 🟢 Legitimate AI Search & SEO Indexers to welcome
 const ALLOWED_AI_SEARCH_BOT_REGEX = /GPTBot|OAI-SearchBot|ClaudeBot|PerplexityBot|Applebot|Googlebot|Bingbot/i;
 
+function isAdminAuthorized(req, url) {
+  const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
+  const allowedTokens = new Set([
+    process.env.ADMIN_TOKEN,
+    "mstudio_ingest_secret_2026",
+    "autoseo_sec_mstudio_live_2026"
+  ].filter(Boolean));
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
+  return allowedTokens.has(token);
+}
+
 let ingestRunning = false;
 let lastIngestSummary = null;
 
@@ -173,15 +185,20 @@ function triggerBackgroundIngest(maxFeeds, sourceLabel) {
     return false;
   }
   ingestRunning = true;
-  runIngest({ maxFeeds })
-    .then((summary) => {
-      lastIngestSummary = summary;
-      runWalCheckpoint(sourceLabel);
-    })
-    .catch((err) => console.error(`[${sourceLabel} Error]:`, err))
-    .finally(() => {
-      ingestRunning = false;
-    });
+  const ingestScript = path.join(__dirname, "ingest.js");
+  const child = spawn(process.execPath, [ingestScript, String(maxFeeds)], {
+    cwd: __dirname,
+    stdio: "ignore",
+  });
+  child.on("exit", (code) => {
+    ingestRunning = false;
+    lastIngestSummary = { sourceLabel, maxFeeds, exitCode: code, finishedAt: new Date().toISOString() };
+    runWalCheckpoint(sourceLabel);
+  });
+  child.on("error", (err) => {
+    ingestRunning = false;
+    console.error(`[${sourceLabel} Spawn Error]:`, err);
+  });
   return true;
 }
 
@@ -370,6 +387,7 @@ const server = http.createServer(async (req, res) => {
 
       ingestRunning = true;
       try {
+        const { runIngest } = await import("./ingest.js");
         const summary = await runIngest({ maxFeeds });
         lastIngestSummary = summary;
         const checkpoint = runWalCheckpoint("Admin-Ingest");
@@ -477,6 +495,100 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Admin Import-Delta Endpoint for 2-way D1 -> BKNS sync
+    if (url.pathname === "/api/admin/import-delta" && method === "POST") {
+      if (!isAdminAuthorized(req, url)) {
+        return sendJson(res, 401, { error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" });
+      }
+      const { data } = await readJsonBody(req);
+      if (!data || typeof data !== "object") {
+        return sendJson(res, 400, { ok: false, error: "Invalid JSON payload" });
+      }
+      const stories = Array.isArray(data.stories) ? data.stories : [];
+      const articles = Array.isArray(data.articles) ? data.articles : [];
+      const revisions = Array.isArray(data.revisions) ? data.revisions : [];
+
+      let importedStories = 0;
+      let importedArticles = 0;
+      let importedRevisions = 0;
+
+      const upsertStoryStmt = sqlite.prepare(`
+        INSERT INTO stories (id, title, summary, status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title = excluded.title,
+          summary = excluded.summary,
+          status = excluded.status,
+          updated_at = excluded.updated_at
+        WHERE excluded.updated_at > stories.updated_at
+      `);
+      const upsertArticleStmt = sqlite.prepare(`
+        INSERT INTO articles (
+          id, story_id, status, current_revision_id, published_revision_id, publish_key,
+          created_at, updated_at, slug, category_slug, hero_image_url, video_url,
+          meta_title, meta_description, canonical_url, og_image_url, keywords,
+          source_count, quality_score, is_breaking, is_trending
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          status = excluded.status,
+          current_revision_id = excluded.current_revision_id,
+          published_revision_id = excluded.published_revision_id,
+          publish_key = excluded.publish_key,
+          updated_at = excluded.updated_at,
+          category_slug = excluded.category_slug,
+          hero_image_url = excluded.hero_image_url,
+          video_url = excluded.video_url,
+          meta_title = excluded.meta_title,
+          meta_description = excluded.meta_description,
+          canonical_url = excluded.canonical_url,
+          og_image_url = excluded.og_image_url,
+          keywords = excluded.keywords
+        WHERE excluded.updated_at > articles.updated_at
+      `);
+      const insertRevStmt = sqlite.prepare(`
+        INSERT OR IGNORE INTO article_revisions (
+          id, article_id, revision_number, title, body, summary, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        for (const s of stories) {
+          if (!s?.id) continue;
+          const info = upsertStoryStmt.run(
+            s.id, s.title || "", s.summary || null, s.status || "published", s.created_at, s.updated_at || s.created_at
+          );
+          importedStories += info.changes || 0;
+        }
+        for (const a of articles) {
+          if (!a?.id) continue;
+          const info = upsertArticleStmt.run(
+            a.id, a.story_id, a.status || "published", a.current_revision_id, a.published_revision_id, a.publish_key,
+            a.created_at, a.updated_at || a.created_at, a.slug, a.category_slug, a.hero_image_url || null, a.video_url || null,
+            a.meta_title || null, a.meta_description || null, a.canonical_url || null, a.og_image_url || null, a.keywords || null,
+            a.source_count || 1, a.quality_score || 90, a.is_breaking || 0, a.is_trending || 0
+          );
+          importedArticles += info.changes || 0;
+        }
+        for (const r of revisions) {
+          if (!r?.id || !r?.article_id) continue;
+          const info = insertRevStmt.run(
+            r.id, r.article_id, r.revision_number || 1, r.title || "", r.body || "", r.summary || null, r.created_at
+          );
+          importedRevisions += info.changes || 0;
+        }
+        sqlite.exec("COMMIT");
+      } catch (txErr) {
+        sqlite.exec("ROLLBACK");
+        throw txErr;
+      }
+
+      if (importedArticles > 0 || importedStories > 0 || importedRevisions > 0) {
+        runWalCheckpoint("Import-Delta");
+      }
+      return sendJson(res, 200, { ok: true, importedStories, importedArticles, importedRevisions });
+    }
+
     const headers = new Headers();
     for (const [k, v] of Object.entries(req.headers)) {
       if (Array.isArray(v)) {
@@ -515,21 +627,17 @@ server.listen(port, () => {
   console.log(`[MStudio API] Listening on port ${port} (Node 24 + SQLite at ${dbPath})`);
   runWalCheckpoint("Startup");
 
-  // Autonomous background ingest while server process is active
-  if (process.env.AUTO_INGEST !== "false") {
-    const INGEST_INTERVAL_MS = Number(process.env.INGEST_INTERVAL_MS) || (30 * 60 * 1000); // 30 minutes
+  // Ingest is decoupled to external Cron (cPanel Cron / GitHub Actions -> /api/admin/ingest?async=true)
+  // Set AUTO_INGEST=true explicitly only if running standalone without external scheduler.
+  if (process.env.AUTO_INGEST === "true") {
+    const INGEST_INTERVAL_MS = Number(process.env.INGEST_INTERVAL_MS) || (30 * 60 * 1000);
     console.log(`[MStudio Ingest] Self-scheduled background ingest enabled (interval: ${INGEST_INTERVAL_MS / 1000}s)`);
 
-    // Initial background run 30s after startup
-    setTimeout(() => {
-      console.log("[MStudio Ingest] Running initial background feed scan...");
-      triggerBackgroundIngest(15, "Auto-Ingest Startup");
-    }, 30_000);
-
-    // Periodic interval
     setInterval(() => {
       console.log("[MStudio Ingest] Running scheduled periodic feed scan...");
       triggerBackgroundIngest(25, "Auto-Ingest Interval");
     }, INGEST_INTERVAL_MS);
+  } else {
+    console.log("[MStudio Ingest] Decoupled from HTTP server (managed by external Cron).");
   }
 });

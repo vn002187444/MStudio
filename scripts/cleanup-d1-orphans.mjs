@@ -21,7 +21,9 @@ import path from 'node:path';
 const CF_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || '9db1a9ece3ede791fd3cfb5d13bd6765';
 const CF_D1_DATABASE_ID = process.env.CLOUDFLARE_D1_DATABASE_ID || '6cef0de8-cd16-4494-a809-d1d177be002e';
 const DEFAULT_DAILY_LIMIT = 30000;
+const DEFAULT_TTL_DAYS = 60;
 const CHUNK_SIZE = 2500;
+const TTL_CHUNK_ARTICLES = 1000;
 const INTER_CHUNK_DELAY_MS = 10500; // Cloudflare D1 10-second resource consumption window guard
 
 function getCfToken() {
@@ -102,8 +104,64 @@ async function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+async function runTtlCleanup({ ttlDays = DEFAULT_TTL_DAYS, remainingBudget = DEFAULT_DAILY_LIMIT, dryRun = false }) {
+  if (ttlDays <= 0 || remainingBudget < 500) {
+    return { ttlDeletedArticles: 0, skipped: true };
+  }
+  const cutoffIso = new Date(Date.now() - ttlDays * 24 * 3600 * 1000).toISOString();
+  console.log(`\n--- 4. D1 ${ttlDays}-DAY TTL HOT-STANDBY PRUNING (cutoff < ${cutoffIso}) ---`);
+
+  const countRes = await executeD1Query(
+    `SELECT count(*) as expired_articles FROM articles WHERE created_at < '${cutoffIso}';`
+  );
+  const expiredArticles = countRes[0]?.results[0]?.expired_articles || 0;
+  console.log(`📊 Expired D1 articles (> ${ttlDays}d, full history remains on BKNS): ${expiredArticles.toLocaleString()}`);
+
+  if (expiredArticles === 0) {
+    return { ttlDeletedArticles: 0, expiredArticles: 0 };
+  }
+
+  // Each article deletes ~3 rows (article_revisions + articles + stories)
+  const maxArticlesToday = Math.min(expiredArticles, Math.floor(remainingBudget / 3));
+  if (dryRun || maxArticlesToday === 0) {
+    console.log(`[DRY RUN / BUDGET] Planned TTL article deletions: ${maxArticlesToday.toLocaleString()}`);
+    return { ttlDeletedArticles: 0, expiredArticles, plannedTtlArticles: maxArticlesToday };
+  }
+
+  let deletedArticles = 0;
+  let step = 0;
+  while (deletedArticles < maxArticlesToday) {
+    step++;
+    const chunkLimit = Math.min(TTL_CHUNK_ARTICLES, maxArticlesToday - deletedArticles);
+    const ttlSql = `
+      DELETE FROM article_revisions WHERE article_id IN (
+        SELECT id FROM articles WHERE created_at < '${cutoffIso}' LIMIT ${chunkLimit}
+      );
+      DELETE FROM articles WHERE id IN (
+        SELECT id FROM articles WHERE created_at < '${cutoffIso}' LIMIT ${chunkLimit}
+      );
+      DELETE FROM stories WHERE created_at < '${cutoffIso}'
+        AND NOT EXISTS (SELECT 1 FROM articles a WHERE a.story_id = stories.id)
+        AND id IN (SELECT id FROM stories WHERE created_at < '${cutoffIso}' LIMIT ${chunkLimit});
+    `;
+    const t0 = Date.now();
+    const res = await executeD1Query(ttlSql);
+    const artChanged = res[1]?.meta?.changes ?? 0;
+    deletedArticles += artChanged;
+    console.log(`  ⚡ [TTL Step ${step}] Pruned ${artChanged.toLocaleString()} expired articles (${Date.now() - t0}ms) | Total: ${deletedArticles.toLocaleString()} / ${maxArticlesToday.toLocaleString()}`);
+    if (artChanged === 0) break;
+    if (deletedArticles < maxArticlesToday) {
+      await sleep(INTER_CHUNK_DELAY_MS);
+    }
+  }
+
+  return { ttlDeletedArticles: deletedArticles, expiredArticles };
+}
+
 export async function runOrphanCleanup(options = {}) {
   const dailyLimit = options.dailyLimit || DEFAULT_DAILY_LIMIT;
+  const ttlDays = options.ttlDays ?? DEFAULT_TTL_DAYS;
+  const skipTtl = options.skipTtl || false;
   const dryRun = options.dryRun || false;
 
   console.log('======================================================================');
@@ -139,13 +197,15 @@ export async function runOrphanCleanup(options = {}) {
   console.log(`💾 Database Size:       ${dbSizeMB} MB`);
 
   if (orphanCount === 0) {
-    console.log('\n✅ [STATUS: CLEAN] 0 orphan raw_items found. D1 Database is fully optimized.');
+    console.log('\n✅ [STATUS: CLEAN] 0 orphan raw_items found.');
+    const ttlResult = skipTtl ? { skipped: true } : await runTtlCleanup({ ttlDays, remainingBudget: dailyLimit, dryRun });
     return {
       status: 'UP_TO_DATE',
       initialOrphans: 0,
       deletedToday: 0,
       remainingOrphans: 0,
-      dbSizeMB
+      dbSizeMB,
+      ...ttlResult
     };
   }
 
@@ -227,22 +287,29 @@ export async function runOrphanCleanup(options = {}) {
   }
   console.log('======================================================================');
 
+  const remainingBudget = Math.max(0, dailyLimit - totalDeleted);
+  const ttlResult = skipTtl ? { skipped: true } : await runTtlCleanup({ ttlDays, remainingBudget, dryRun });
+
   return {
     status: remainingOrphans > 0 ? 'PARTIAL' : 'COMPLETED',
     initialOrphans: orphanCount,
     deletedToday: totalDeleted,
     remainingOrphans,
-    newSizeMB
+    newSizeMB,
+    ...ttlResult
   };
 }
 
 // CLI direct execution
 if (process.argv[1] && process.argv[1].endsWith('cleanup-d1-orphans.mjs')) {
   const isDryRun = process.argv.includes('--dry-run');
+  const skipTtl = process.argv.includes('--skip-ttl');
   const limitArg = process.argv.find(a => a.startsWith('--limit='));
+  const ttlArg = process.argv.find(a => a.startsWith('--ttl-days='));
   const dailyLimit = limitArg ? Number(limitArg.split('=')[1]) : DEFAULT_DAILY_LIMIT;
+  const ttlDays = ttlArg ? Number(ttlArg.split('=')[1]) : DEFAULT_TTL_DAYS;
 
-  runOrphanCleanup({ dryRun: isDryRun, dailyLimit })
+  runOrphanCleanup({ dryRun: isDryRun, dailyLimit, ttlDays, skipTtl })
     .catch(err => {
       console.error('\n❌ Fatal Cleanup Error:', err);
       process.exitCode = 1;

@@ -95,9 +95,8 @@ export function apiBaseUrl(): string {
   ) {
     return process.env.MSTUDIO_API_URL;
   }
-  // studio.vn002187444.workers.dev uses custom domain api.mstudio.minds.io.vn
-  // to avoid Cloudflare same-subdomain worker loop restrictions
-  return "https://api.mstudio.minds.io.vn";
+  // BKNS SQLite SSD is the single primary write/read source; D1 is Hot Standby
+  return "https://api-mstudio.minds.io.vn";
 }
 
 export function publishBaseUrl(): string {

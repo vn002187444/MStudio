@@ -347,6 +347,7 @@ export async function runIngest(options = {}) {
   const startTime = Date.now();
 
   const db = new DatabaseSync(dbPath);
+  db.exec("PRAGMA busy_timeout = 5000;");
   console.log(`[Ingest] Starting RSS Ingest Pipeline at ${new Date().toISOString()}`);
 
   const feeds = db.prepare(`

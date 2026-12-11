@@ -1,7 +1,7 @@
 /**
  * API base URL duy nhất cho apps/web (mọi fetch server-side).
- * Primary: https://api.mstudio.minds.io.vn (Cloudflare Edge Worker + D1, high-availability & zero DNS issues)
- * Fallback: https://api-mstudio.minds.io.vn (BKNS Backend SQLite SSD)
+ * Primary: https://api-mstudio.minds.io.vn (BKNS Backend SQLite SSD — dữ liệu real-time & toàn bộ lịch sử)
+ * Fallback: https://api.mstudio.minds.io.vn (Cloudflare Edge Worker + D1 Hot Standby)
  */
 export function apiBaseUrl(): string {
   if (
@@ -10,11 +10,11 @@ export function apiBaseUrl(): string {
   ) {
     return process.env.MSTUDIO_API_URL;
   }
-  return "https://api.mstudio.minds.io.vn";
+  return "https://api-mstudio.minds.io.vn";
 }
 
 export function apiFallbackUrl(): string {
-  return "https://api-mstudio.minds.io.vn";
+  return "https://api.mstudio.minds.io.vn";
 }
 
 /**

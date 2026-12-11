@@ -169,10 +169,67 @@ async function repairD1LegacyOrderAndEntities() {
   console.log('[D1 Repair] Legacy ordering & entity repair pass complete.');
 }
 
+async function syncD1ChangesToBkns(sinceHours = 12) {
+  const sinceIso = new Date(Date.now() - sinceHours * 3600 * 1000).toISOString();
+  console.log(`[D1 -> BKNS] Checking D1 articles updated since ${sinceIso}...`);
+  try {
+    const artRes = await queryD1(
+      `SELECT * FROM articles WHERE updated_at >= ${sqlEscape(sinceIso)} ORDER BY updated_at ASC LIMIT 300;`
+    );
+    const articles = artRes[0]?.results || [];
+    if (articles.length === 0) {
+      console.log('[D1 -> BKNS] No recent D1 updates to push.');
+      return { pushed: 0 };
+    }
+
+    const storyIds = [...new Set(articles.map(a => a.story_id).filter(Boolean))];
+    const articleIds = articles.map(a => a.id);
+
+    let stories = [];
+    if (storyIds.length > 0) {
+      const inList = storyIds.map(id => sqlEscape(id)).join(',');
+      const stRes = await queryD1(`SELECT * FROM stories WHERE id IN (${inList});`);
+      stories = stRes[0]?.results || [];
+    }
+
+    let revisions = [];
+    if (articleIds.length > 0) {
+      const inList = articleIds.map(id => sqlEscape(id)).join(',');
+      const revRes = await queryD1(`SELECT * FROM article_revisions WHERE article_id IN (${inList});`);
+      revisions = revRes[0]?.results || [];
+    }
+
+    const res = await fetch(`${BKNS_API_URL}/api/admin/import-delta`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${ADMIN_TOKEN}`,
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
+      },
+      body: JSON.stringify({ stories, articles, revisions }),
+      signal: AbortSignal.timeout(25000)
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      console.warn(`[D1 -> BKNS] Import-delta returned HTTP ${res.status}: ${text.slice(0, 200)}`);
+      return { pushed: 0, error: `HTTP ${res.status}` };
+    }
+    const result = JSON.parse(text);
+    console.log(`[D1 -> BKNS] Synced back to BKNS: stories=${result.importedStories}, articles=${result.importedArticles}, revisions=${result.importedRevisions}`);
+    return result;
+  } catch (err) {
+    console.warn(`[D1 -> BKNS] Reverse sync warning (non-fatal): ${err.message}`);
+    return { pushed: 0, error: err.message };
+  }
+}
+
 export async function runD1Sync(options = {}) {
   const maxArticles = options.maxArticles || parseMaxArticles();
   const batchLimit = 500;
-  console.log(`[D1 Sync] Starting Daily Backup Sync at ${new Date().toISOString()} (maxArticles=${maxArticles})`);
+  console.log(`[D1 Sync] Starting 4h Bidirectional Sync at ${new Date().toISOString()} (maxArticles=${maxArticles})`);
+
+  // Phase 1: Push any D1-originated edits/articles back to BKNS (single source of truth)
+  await syncD1ChangesToBkns(12);
 
   await repairD1LegacyOrderAndEntities();
 
