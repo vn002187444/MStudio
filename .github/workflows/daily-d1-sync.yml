@@ -1,9 +1,9 @@
-name: Daily D1 Backup Sync
+name: 4h Bidirectional D1 Sync
 
 on:
   schedule:
-    # Run once daily at 02:00 AM VN time (19:00 UTC)
-    - cron: '0 19 * * *'
+    # Run every 4 hours (6 times/day) for bidirectional BKNS <-> D1 sync
+    - cron: '0 */4 * * *'
   workflow_dispatch:
 
 jobs:
