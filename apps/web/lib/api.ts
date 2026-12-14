@@ -17,12 +17,16 @@ export function apiFallbackUrl(): string {
   return "https://api.mstudio.minds.io.vn";
 }
 
+export type FetchApiInit = RequestInit & {
+  timeoutMs?: number;
+};
+
 /**
  * Resilient fetch helper:
  * - Uses independent timeout signal for each attempt so an aborted primary never breaks the fallback.
  * - Always returns a valid JSON response so server components never crash into 500 errors.
  */
-export async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
+export async function fetchApi(path: string, init?: FetchApiInit): Promise<Response> {
   const normPath = path.startsWith("/") ? path : `/${path}`;
   const primaryUrl = `${apiBaseUrl()}${normPath}`;
   const fallbackUrl = `${apiFallbackUrl()}${normPath}`;
@@ -32,7 +36,17 @@ export async function fetchApi(path: string, init?: RequestInit): Promise<Respon
     "Accept": "application/json",
   };
 
-  const { cache: _ignoredCache, headers: initHeaders, ...cleanInit } = init || {};
+  const {
+    cache: _ignoredCache,
+    headers: initHeaders,
+    signal: initSignal,
+    timeoutMs,
+    ...cleanInit
+  } = init || {};
+  const effectiveTimeoutMs =
+    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : 3500;
   const mergedHeaders = {
     ...baseHeaders,
     ...(initHeaders ? Object.fromEntries(new Headers(initHeaders).entries()) : {}),
@@ -43,7 +57,7 @@ export async function fetchApi(path: string, init?: RequestInit): Promise<Respon
     const primaryInit: RequestInit = {
       ...cleanInit,
       headers: mergedHeaders,
-      signal: init?.signal ?? AbortSignal.timeout(3500),
+      signal: initSignal ?? AbortSignal.timeout(effectiveTimeoutMs),
     };
     const res = await fetch(primaryUrl, primaryInit);
     if (res.ok) {
@@ -56,7 +70,7 @@ export async function fetchApi(path: string, init?: RequestInit): Promise<Respon
     const fallbackInit: RequestInit = {
       ...cleanInit,
       headers: mergedHeaders,
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
     };
     const fbRes = await fetch(fallbackUrl, fallbackInit);
     if (fbRes.ok) {

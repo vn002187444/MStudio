@@ -75,6 +75,7 @@ export async function GET() {
     // 1. Lightweight dedicated sitemap endpoint (all published articles in 1 request)
     const sitemapRes = await fetchApi("/articles/sitemap?limit=50000", {
       next: { revalidate: 300 },
+      timeoutMs: 12000,
     });
     if (sitemapRes.ok) {
       const payload = (await sitemapRes.json()) as PagedArticlesResponse;

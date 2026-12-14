@@ -223,6 +223,172 @@ async function syncD1ChangesToBkns(sinceHours = 12) {
   }
 }
 
+async function fetchBknsDelta(deltaUrl) {
+  const maxAttempts = 3;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(deltaUrl, {
+        headers: {
+          'Authorization': `Bearer ${ADMIN_TOKEN}`,
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+          'Accept': 'application/json, text/plain, */*',
+          'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7'
+        },
+        signal: AbortSignal.timeout(25000)
+      });
+      const rawText = await res.text();
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} from BKNS API: ${rawText.slice(0, 200)}`);
+      }
+      const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+      if (!cleaned.startsWith('{')) {
+        throw new Error(`Non-JSON response (HTTP ${res.status}): ${cleaned.slice(0, 120)}`);
+      }
+      return JSON.parse(cleaned);
+    } catch (attemptErr) {
+      if (attempt === maxAttempts) throw attemptErr;
+      const delayMs = attempt * 3000;
+      console.warn(`[D1 Sync] Attempt ${attempt}/${maxAttempts} failed (${attemptErr.message}). Retrying in ${delayMs / 1000}s...`);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+}
+
+async function filterMissingOrStaleBundle(delta) {
+  const articles = delta?.articles || [];
+  if (articles.length === 0) {
+    return { articles: [], stories: [], revisions: [] };
+  }
+
+  const existingById = new Map();
+  for (let i = 0; i < articles.length; i += 200) {
+    const chunk = articles.slice(i, i + 200);
+    const inList = chunk.map((a) => sqlEscape(a.id)).join(',');
+    const res = await queryD1(`SELECT id, updated_at FROM articles WHERE id IN (${inList});`);
+    for (const row of res[0]?.results || []) {
+      existingById.set(row.id, row.updated_at || '');
+    }
+  }
+
+  const neededArticles = articles.filter((a) => {
+    const d1UpdatedAt = existingById.get(a.id);
+    if (d1UpdatedAt === undefined) return true;
+    return String(a.updated_at || '') > String(d1UpdatedAt);
+  });
+
+  if (neededArticles.length === 0) {
+    return { articles: [], stories: [], revisions: [] };
+  }
+
+  const neededArticleIds = new Set(neededArticles.map((a) => a.id));
+  const neededStoryIds = new Set(neededArticles.map((a) => a.story_id).filter(Boolean));
+
+  return {
+    articles: neededArticles,
+    stories: (delta.stories || []).filter((s) => neededStoryIds.has(s.id)),
+    revisions: (delta.revisions || []).filter((r) => neededArticleIds.has(r.article_id)),
+  };
+}
+
+async function upsertDeltaBundleToD1({ stories = [], articles = [], revisions = [] }, label = 'Batch') {
+  if (articles.length === 0) return 0;
+
+  const statements = [];
+
+  for (const s of stories) {
+    statements.push(
+      `INSERT OR IGNORE INTO stories (id, title, summary, status, created_at, updated_at) VALUES (${sqlEscape(s.id)}, ${sqlEscape(s.title)}, ${sqlEscape(s.summary)}, ${sqlEscape(s.status || 'published')}, ${sqlEscape(s.created_at)}, ${sqlEscape(s.updated_at)});`
+    );
+  }
+
+  for (const a of articles) {
+    statements.push(
+      `INSERT OR REPLACE INTO articles (
+        id, story_id, status, current_revision_id, published_revision_id, publish_key,
+        created_at, updated_at, slug, category_slug, hero_image_url, video_url,
+        meta_title, meta_description, canonical_url, og_image_url, keywords,
+        source_count, quality_score, is_breaking, is_trending
+      ) VALUES (
+        ${sqlEscape(a.id)}, ${sqlEscape(a.story_id)}, ${sqlEscape(a.status)}, ${sqlEscape(a.current_revision_id)}, ${sqlEscape(a.published_revision_id)}, ${sqlEscape(a.publish_key)},
+        ${sqlEscape(a.created_at)}, ${sqlEscape(a.updated_at)}, ${sqlEscape(a.slug)}, ${sqlEscape(a.category_slug)}, ${sqlEscape(a.hero_image_url)}, ${sqlEscape(a.video_url)},
+        ${sqlEscape(a.meta_title)}, ${sqlEscape(a.meta_description)}, ${sqlEscape(a.canonical_url)}, ${sqlEscape(a.og_image_url)}, ${sqlEscape(a.keywords)},
+        ${a.source_count || 1}, ${a.quality_score || 90}, ${a.is_breaking || 0}, ${a.is_trending || 0}
+      );`
+    );
+  }
+
+  for (const r of revisions) {
+    statements.push(
+      `INSERT OR REPLACE INTO article_revisions (
+        id, article_id, revision_number, title, body, summary, created_at
+      ) VALUES (
+        ${sqlEscape(r.id)}, ${sqlEscape(r.article_id)}, ${r.revision_number || 1}, ${sqlEscape(r.title)}, ${sqlEscape(r.body)}, ${sqlEscape(r.summary)}, ${sqlEscape(r.created_at)}
+      );`
+    );
+  }
+
+  const CHUNK_SIZE = 30;
+  console.log(`[D1 Sync] ${label}: Executing ${statements.length} SQL operations in batches of ${CHUNK_SIZE}...`);
+
+  for (let i = 0; i < statements.length; i += CHUNK_SIZE) {
+    const chunk = statements.slice(i, i + CHUNK_SIZE);
+    await queryD1(chunk.join('\n'));
+    process.stdout.write(`  Synced statements ${i + 1} to ${Math.min(i + CHUNK_SIZE, statements.length)} / ${statements.length}\r`);
+  }
+  console.log(`\n[D1 Sync] ${label} execution completed (${articles.length} articles).`);
+  return articles.length;
+}
+
+async function syncAutoSeoAndRecentUpdates(maxBudget) {
+  let synced = 0;
+  if (maxBudget <= 0) return synced;
+
+  // A. Sync all AutoSEO articles (including older created_at or updated slugs)
+  try {
+    const autoUrl = `${BKNS_API_URL}/api/admin/delta?mode=autoseo&limit=${Math.min(500, maxBudget)}`;
+    const autoDelta = await fetchBknsDelta(autoUrl);
+    const filtered = await filterMissingOrStaleBundle(autoDelta);
+    if (filtered.articles.length > 0) {
+      console.log(`[D1 Sync] AutoSEO priority sync: ${filtered.articles.length} missing/updated articles found.`);
+      synced += await upsertDeltaBundleToD1(filtered, 'AutoSEO');
+    } else {
+      console.log('[D1 Sync] AutoSEO articles already up to date in D1.');
+    }
+  } catch (err) {
+    console.warn(`[D1 Sync] AutoSEO priority sync warning (non-fatal): ${err.message}`);
+  }
+
+  // B. Sync articles updated within last 48h (catches edits/republishes whose created_at predates MAX(created_at))
+  if (synced < maxBudget) {
+    try {
+      let updatedCursor = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+      let pass = 0;
+      while (synced < maxBudget && pass < 6) {
+        pass++;
+        const limit = Math.min(500, maxBudget - synced);
+        const updUrl = `${BKNS_API_URL}/api/admin/delta?mode=updated&since=${encodeURIComponent(updatedCursor)}&limit=${limit}`;
+        const updDelta = await fetchBknsDelta(updUrl);
+        const rows = updDelta?.articles || [];
+        if (rows.length === 0) break;
+
+        const filtered = await filterMissingOrStaleBundle(updDelta);
+        if (filtered.articles.length > 0) {
+          console.log(`[D1 Sync] Recent updates pass #${pass}: ${filtered.articles.length} missing/stale articles.`);
+          synced += await upsertDeltaBundleToD1(filtered, `Updated-#${pass}`);
+        }
+
+        const nextCursor = rows[rows.length - 1]?.updated_at;
+        if (!nextCursor || nextCursor === updatedCursor || rows.length < limit) break;
+        updatedCursor = nextCursor;
+      }
+    } catch (err) {
+      console.warn(`[D1 Sync] Recent updated_at sync warning (non-fatal): ${err.message}`);
+    }
+  }
+
+  return synced;
+}
+
 export async function runD1Sync(options = {}) {
   const maxArticles = options.maxArticles || parseMaxArticles();
   const batchLimit = 500;
@@ -240,6 +406,10 @@ export async function runD1Sync(options = {}) {
   let runningTotal = initialTotal;
   let totalSynced = 0;
   let batchNo = 0;
+
+  // Phase 2: Ensure AutoSEO articles & recent updated_at changes are synced even if created_at <= MAX(created_at)
+  const prioritySynced = await syncAutoSeoAndRecentUpdates(maxArticles);
+  totalSynced += prioritySynced;
 
   // If D1 fell more than 36h behind BKNS, jump to 24h ago so Edge Reader always serves fresh live news without blowing 100MB D1 limit
   const lagMs = Date.now() - new Date(cursorDate).getTime();
@@ -259,36 +429,8 @@ export async function runD1Sync(options = {}) {
     console.log(`[D1 Sync] Batch #${batchNo}: Fetching up to ${fetchLimit} since ${cursorDate}`);
 
     let delta;
-    const maxAttempts = 3;
     try {
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        try {
-          const res = await fetch(deltaUrl, {
-            headers: {
-              'Authorization': `Bearer ${ADMIN_TOKEN}`,
-              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
-              'Accept': 'application/json, text/plain, */*',
-              'Accept-Language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7'
-            },
-            signal: AbortSignal.timeout(25000)
-          });
-          const rawText = await res.text();
-          if (!res.ok) {
-            throw new Error(`HTTP ${res.status} from BKNS API: ${rawText.slice(0, 200)}`);
-          }
-          const cleaned = rawText.replace(/^\uFEFF/, '').trim();
-          if (!cleaned.startsWith('{')) {
-            throw new Error(`Non-JSON response (HTTP ${res.status}): ${cleaned.slice(0, 120)}`);
-          }
-          delta = JSON.parse(cleaned);
-          break;
-        } catch (attemptErr) {
-          if (attempt === maxAttempts) throw attemptErr;
-          const delayMs = attempt * 3000;
-          console.warn(`[D1 Sync] Attempt ${attempt}/${maxAttempts} failed (${attemptErr.message}). Retrying in ${delayMs / 1000}s...`);
-          await new Promise((resolve) => setTimeout(resolve, delayMs));
-        }
-      }
+      delta = await fetchBknsDelta(deltaUrl);
     } catch (err) {
       // Fallback to reading local SQLite if available
       console.warn(`[D1 Sync] Remote delta failed (${err.message}), checking local SQLite fallback...`);
@@ -334,52 +476,7 @@ export async function runD1Sync(options = {}) {
 
     console.log(`[D1 Sync] Batch #${batchNo}: ${articles.length} articles, ${stories.length} stories, ${revisions.length} revisions.`);
 
-    // 3. Build SQL statements
-    const statements = [];
-
-    for (const s of stories) {
-      statements.push(
-        `INSERT OR IGNORE INTO stories (id, title, summary, status, created_at, updated_at) VALUES (${sqlEscape(s.id)}, ${sqlEscape(s.title)}, ${sqlEscape(s.summary)}, ${sqlEscape(s.status || 'published')}, ${sqlEscape(s.created_at)}, ${sqlEscape(s.updated_at)});`
-      );
-    }
-
-    for (const a of articles) {
-      statements.push(
-        `INSERT OR REPLACE INTO articles (
-          id, story_id, status, current_revision_id, published_revision_id, publish_key,
-          created_at, updated_at, slug, category_slug, hero_image_url, video_url,
-          meta_title, meta_description, canonical_url, og_image_url, keywords,
-          source_count, quality_score, is_breaking, is_trending
-        ) VALUES (
-          ${sqlEscape(a.id)}, ${sqlEscape(a.story_id)}, ${sqlEscape(a.status)}, ${sqlEscape(a.current_revision_id)}, ${sqlEscape(a.published_revision_id)}, ${sqlEscape(a.publish_key)},
-          ${sqlEscape(a.created_at)}, ${sqlEscape(a.updated_at)}, ${sqlEscape(a.slug)}, ${sqlEscape(a.category_slug)}, ${sqlEscape(a.hero_image_url)}, ${sqlEscape(a.video_url)},
-          ${sqlEscape(a.meta_title)}, ${sqlEscape(a.meta_description)}, ${sqlEscape(a.canonical_url)}, ${sqlEscape(a.og_image_url)}, ${sqlEscape(a.keywords)},
-          ${a.source_count || 1}, ${a.quality_score || 90}, ${a.is_breaking || 0}, ${a.is_trending || 0}
-        );`
-      );
-    }
-
-    for (const r of revisions) {
-      statements.push(
-        `INSERT OR REPLACE INTO article_revisions (
-          id, article_id, revision_number, title, body, summary, created_at
-        ) VALUES (
-          ${sqlEscape(r.id)}, ${sqlEscape(r.article_id)}, ${r.revision_number || 1}, ${sqlEscape(r.title)}, ${sqlEscape(r.body)}, ${sqlEscape(r.summary)}, ${sqlEscape(r.created_at)}
-        );`
-      );
-    }
-
-    // 4. Batch send to D1 (chunks of 30 statements per HTTP call)
-    const CHUNK_SIZE = 30;
-    console.log(`[D1 Sync] Executing ${statements.length} SQL operations in batches of ${CHUNK_SIZE}...`);
-
-    for (let i = 0; i < statements.length; i += CHUNK_SIZE) {
-      const chunk = statements.slice(i, i + CHUNK_SIZE);
-      const batchSql = chunk.join('\n');
-      await queryD1(batchSql);
-      process.stdout.write(`  Synced statements ${i + 1} to ${Math.min(i + CHUNK_SIZE, statements.length)} / ${statements.length}\r`);
-    }
-    console.log('\n[D1 Sync] Batch execution completed successfully.');
+    await upsertDeltaBundleToD1({ stories, articles, revisions }, `Batch-#${batchNo}`);
 
     totalSynced += articles.length;
     runningTotal += articles.length;

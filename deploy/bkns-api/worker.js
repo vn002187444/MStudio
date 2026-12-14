@@ -998,9 +998,17 @@ async function getPublishedArticle(db, identifier) {
   const placeholders = READER_VISIBLE_STATUSES.map(
     () => "?"
   ).join(", ");
-  const row = await db.prepare(
-    `${PUBLISHED_ARTICLE_SELECT} WHERE (a.id = ? OR a.slug = ?) AND a.status IN (${placeholders})`
-  ).bind(identifier, identifier, ...READER_VISIBLE_STATUSES).first();
+  const isUuidLike = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier);
+  const primaryCol = isUuidLike ? "a.id" : "a.slug";
+  const secondaryCol = isUuidLike ? "a.slug" : "a.id";
+  let row = await db.prepare(
+    `${PUBLISHED_ARTICLE_SELECT} WHERE ${primaryCol} = ? AND a.status IN (${placeholders}) LIMIT 1`
+  ).bind(identifier, ...READER_VISIBLE_STATUSES).first();
+  if (!row) {
+    row = await db.prepare(
+      `${PUBLISHED_ARTICLE_SELECT} WHERE ${secondaryCol} = ? AND a.status IN (${placeholders}) LIMIT 1`
+    ).bind(identifier, ...READER_VISIBLE_STATUSES).first();
+  }
   if (!row) return void 0;
   const sourceRows = (await db.prepare(
     `SELECT s.name AS name, s.origin_url AS originUrl,
@@ -1079,25 +1087,49 @@ async function getPublishedArticlesByIds(db, ids) {
 __name(getPublishedArticlesByIds, "getPublishedArticlesByIds");
 async function listPublishedArticles(db, input2 = {}) {
   const limit = pageSize(input2.limit);
-  const placeholders = READER_VISIBLE_STATUSES.map(
-    () => "?"
-  ).join(", ");
-  let base = `${PUBLISHED_ARTICLE_SELECT}
-    WHERE a.status IN (${placeholders})`;
-  const baseParams = [...READER_VISIBLE_STATUSES];
-  if (input2.categorySlug) {
-    base += ` AND a.category_slug = ?`;
-    baseParams.push(input2.categorySlug);
-  }
-  const order2 = `ORDER BY a.updated_at DESC, a.id DESC LIMIT ?`;
-  const rows = input2.cursor ? (await db.prepare(
-    `${base} AND (a.updated_at, a.id) < (?, ?) ${order2}`
-  ).bind(
-    ...baseParams,
-    input2.cursor.createdAt,
-    input2.cursor.id,
-    limit + 1
-  ).all()).results : (await db.prepare(`${base} ${order2}`).bind(...baseParams, limit + 1).all()).results;
+  const includeBody = input2.includeBody !== false;
+  const branchParams = [];
+  const branches = READER_VISIBLE_STATUSES.map((status) => {
+    const conditions = [];
+    if (input2.categorySlug) {
+      conditions.push("category_slug = ?");
+      branchParams.push(input2.categorySlug);
+    }
+    conditions.push("status = ?");
+    branchParams.push(status);
+    if (input2.cursor) {
+      conditions.push("(updated_at, id) < (?, ?)");
+      branchParams.push(input2.cursor.createdAt, input2.cursor.id);
+    }
+    branchParams.push(limit + 1);
+    return `SELECT id FROM articles WHERE ${conditions.join(" AND ")} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+  });
+  const unionSql = branches.map((b) => `SELECT id FROM (${b})`).join(" UNION ALL ");
+  const bodySelect = includeBody ? "r.body AS body" : "'' AS body";
+  const sql = `
+    SELECT a.id AS id, a.story_id AS storyId, a.status AS status,
+           a.published_revision_id AS publishedRevisionId,
+           a.slug AS slug, a.category_slug AS categorySlug,
+           a.hero_image_url AS heroImageUrl,
+           a.video_url AS videoUrl,
+           a.meta_title AS metaTitle,
+           a.meta_description AS metaDescription,
+           a.canonical_url AS canonicalUrl,
+           a.og_image_url AS ogImageUrl,
+           a.keywords AS keywords,
+           a.source_count AS sourceCount,
+           a.quality_score AS qualityScore,
+           a.is_breaking AS isBreaking,
+           a.is_trending AS isTrending,
+           a.updated_at AS updatedAt, a.created_at AS createdAt,
+           r.title AS title, ${bodySelect}, r.summary AS summary
+    FROM (${unionSql}) top_ids
+    JOIN articles a ON a.id = top_ids.id
+    JOIN article_revisions r ON r.id = a.published_revision_id
+    ORDER BY a.updated_at DESC, a.id DESC
+    LIMIT ?
+  `;
+  const rows = (await db.prepare(sql).bind(...branchParams, limit + 1).all()).results;
   const mapped = rows.map((row) => ({
     id: row.id,
     storyId: row.storyId,
@@ -25489,6 +25521,379 @@ function validateUpdateArticle(body) {
 }
 __name(validateUpdateArticle, "validateUpdateArticle");
 
+// src/autoseo.ts
+var PROTOCOL_VERSION = "1.0.0";
+var seenNonces = /* @__PURE__ */ new Map();
+function getSecret(env) {
+  const v = env.AUTOSEO_PARTNER_SECRET || env.AUTOSEO_SHARED_SECRET || "";
+  return String(v || "").trim();
+}
+__name(getSecret, "getSecret");
+function timingSafeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let out = 0;
+  for (let i = 0; i < a.length; i++) out |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return out === 0;
+}
+__name(timingSafeEqual, "timingSafeEqual");
+async function hmacSha256Hex(secret, payload) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sig = await crypto.subtle.sign("HMAC", key, enc.encode(payload));
+  return Array.from(new Uint8Array(sig)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+__name(hmacSha256Hex, "hmacSha256Hex");
+async function verifySignature(params) {
+  const { rawBody, timestamp, nonce, signature, secret } = params;
+  if (!secret) return { ok: false, reason: "missing_secret" };
+  if (!timestamp || !nonce || !signature) return { ok: false, reason: "missing_headers" };
+  const ts = Number(timestamp);
+  if (!Number.isFinite(ts)) return { ok: false, reason: "invalid_timestamp" };
+  if (Math.abs(Date.now() - ts) > 5 * 60 * 1e3) return { ok: false, reason: "timestamp_drift" };
+  const provided = signature.replace(/^v1=/i, "").trim();
+  const computed = await hmacSha256Hex(secret, `${timestamp}.${nonce}.${rawBody}`);
+  if (!timingSafeEqual(computed, provided)) return { ok: false, reason: "signature_mismatch" };
+  return { ok: true };
+}
+__name(verifySignature, "verifySignature");
+function checkNonce(nonce) {
+  const now = Date.now();
+  if (seenNonces.size > 5e3) {
+    for (const [k, exp2] of seenNonces) if (exp2 <= now) seenNonces.delete(k);
+  }
+  const exp = seenNonces.get(nonce);
+  if (exp && exp > now) return false;
+  seenNonces.set(nonce, now + 5 * 60 * 1e3);
+  return true;
+}
+__name(checkNonce, "checkNonce");
+function verifyApiKey(headers, secret) {
+  if (!secret) return false;
+  const authHeader = headers.get("authorization");
+  if (authHeader && timingSafeEqual(authHeader, `Bearer ${secret}`)) return true;
+  const apiKey = headers.get("x-api-key") || headers.get("x-autoseo-key");
+  if (apiKey && timingSafeEqual(apiKey.trim(), secret)) return true;
+  return false;
+}
+__name(verifyApiKey, "verifyApiKey");
+function verifyBearer2(authHeader, secret) {
+  if (!secret || !authHeader) return false;
+  return timingSafeEqual(authHeader, `Bearer ${secret}`);
+}
+__name(verifyBearer2, "verifyBearer");
+function decodeEscapedUnicode(text) {
+  if (!text || !text.includes("\\u")) return text || "";
+  return text.replace(
+    /\\u([0-9a-fA-F]{4})/g,
+    (_, hex3) => String.fromCharCode(parseInt(hex3, 16))
+  );
+}
+__name(decodeEscapedUnicode, "decodeEscapedUnicode");
+function stripMarkdownFences(text) {
+  if (!text) return "";
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  if (!normalized) return "";
+  const lines = normalized.split("\n");
+  const out = [];
+  let inNonMarkdownCodeBlock = false;
+  let strippedMarkdownWrapper = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const openMatch = /^```([a-zA-Z0-9_-]*)$/.exec(trimmed);
+    if (openMatch) {
+      const lang = (openMatch[1] || "").toLowerCase();
+      if (!inNonMarkdownCodeBlock) {
+        if (lang === "markdown" || lang === "md" || lang === "html" || lang === "txt" || lang === "text") {
+          strippedMarkdownWrapper = true;
+          continue;
+        }
+        if (lang === "") {
+          if (i === 0 || i === lines.length - 1 || strippedMarkdownWrapper) {
+            continue;
+          }
+          const hasClosing = lines.slice(i + 1).some((l) => l.trim() === "```");
+          if (!hasClosing) continue;
+          inNonMarkdownCodeBlock = true;
+          out.push(lines[i]);
+          continue;
+        }
+        inNonMarkdownCodeBlock = true;
+        out.push(lines[i]);
+        continue;
+      } else if (lang === "") {
+        inNonMarkdownCodeBlock = false;
+        out.push(lines[i]);
+        continue;
+      }
+    }
+    out.push(lines[i]);
+  }
+  return out.join("\n").replace(/^\s*```(?:markdown|md|html|txt|text)?\s*\n?/i, "").replace(/\n?\s*```\s*$/i, "").trim();
+}
+__name(stripMarkdownFences, "stripMarkdownFences");
+function normalizeTextForComparison(value) {
+  return value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/[^a-z0-9]+/g, " ").trim();
+}
+__name(normalizeTextForComparison, "normalizeTextForComparison");
+function normalizeMarkdownBody(raw2, articleTitle) {
+  if (!raw2) return "";
+  const decoded = decodeEscapedUnicode(raw2).replace(/\\r\\n/g, "\n").replace(/\\n/g, "\n").replace(/\\r/g, "\n");
+  const unfenced = stripMarkdownFences(decoded);
+  if (!unfenced) return "";
+  const normalizedTitle = articleTitle ? normalizeTextForComparison(articleTitle) : "";
+  const lines = unfenced.split("\n");
+  const processed = [];
+  let seenContent = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!seenContent && !trimmed) continue;
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const rawHeadingText = headingMatch[2].trim();
+      const hasExplicitH1Marker = /^H1:\s*/i.test(rawHeadingText);
+      const cleanedHeadingText = rawHeadingText.replace(/^H[1-6]:\s*/i, "").trim();
+      if (!seenContent && (level === 1 || hasExplicitH1Marker)) {
+        const normHeading = normalizeTextForComparison(cleanedHeadingText);
+        if (hasExplicitH1Marker || !normalizedTitle || normHeading === normalizedTitle || normHeading.startsWith(normalizedTitle) || normalizedTitle.startsWith(normHeading)) {
+          seenContent = true;
+          continue;
+        }
+      }
+      seenContent = true;
+      const targetLevel = level === 1 ? 2 : level;
+      if (processed.length > 0 && processed[processed.length - 1] !== "") {
+        processed.push("");
+      }
+      processed.push(`${"#".repeat(targetLevel)} ${cleanedHeadingText}`);
+      processed.push("");
+      continue;
+    }
+    seenContent = true;
+    const isListLine = /^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed);
+    const prevLine = processed[processed.length - 1] ?? "";
+    const prevIsList = /^[-*]\s+/.test(prevLine.trim()) || /^\d+\.\s+/.test(prevLine.trim());
+    if (isListLine && processed.length > 0 && prevLine !== "" && !prevIsList) {
+      processed.push("");
+    }
+    processed.push(line);
+  }
+  return processed.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+__name(normalizeMarkdownBody, "normalizeMarkdownBody");
+function cleanAutoSeoText(raw2) {
+  if (!raw2) return "";
+  const unfenced = stripMarkdownFences(decodeEscapedUnicode(raw2)).replace(
+    /```(?:markdown|md|html|txt|text)?/gi,
+    ""
+  );
+  return unfenced.replace(/<[^>]*>?/gm, "").replace(/\s+/g, " ").trim();
+}
+__name(cleanAutoSeoText, "cleanAutoSeoText");
+function slugify2(input2) {
+  return input2.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 180);
+}
+__name(slugify2, "slugify");
+function stripHtml(html) {
+  return html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+__name(stripHtml, "stripHtml");
+function sanitizeBasicHtml(html) {
+  return html.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "").replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, "").replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, "$1=$2#$2");
+}
+__name(sanitizeBasicHtml, "sanitizeBasicHtml");
+function getPublicSiteBase(env) {
+  const configured = String(env.PUBLIC_SITE_URL || env.NEWS_SITE_URL || "").trim();
+  return (configured || "https://mstudio.minds.io.vn").replace(/\/+$/, "");
+}
+__name(getPublicSiteBase, "getPublicSiteBase");
+function pickCategorySlug(body) {
+  const first = body.categories?.[0] ?? body.category;
+  if (!first) return void 0;
+  if (typeof first === "string") return slugify2(first);
+  return slugify2(first.slug || first.name || "") || void 0;
+}
+__name(pickCategorySlug, "pickCategorySlug");
+async function ensureStory(db, storyId, title, now) {
+  await db.prepare(
+    `INSERT INTO stories (id, title, status, created_at, updated_at)
+       VALUES (?, ?, 'draft', ?, ?)
+       ON CONFLICT(id) DO NOTHING`
+  ).bind(storyId, title, now, now).run();
+}
+__name(ensureStory, "ensureStory");
+async function findArticleBySlug(db, slug) {
+  return db.prepare(`SELECT id, story_id AS storyId, current_revision_id AS currentRevisionId FROM articles WHERE slug = ? LIMIT 1`).bind(slug).first();
+}
+__name(findArticleBySlug, "findArticleBySlug");
+function registerAutoSeoPartnerRoutes(app2) {
+  app2.get("/api/autoseo/health", (c) => {
+    const secret = getSecret(c.env);
+    const base = getPublicSiteBase(c.env);
+    const siteHost = base.replace(/^https?:\/\//, "");
+    return c.json({
+      status: "ok",
+      protocolVersion: PROTOCOL_VERSION,
+      canPublish: !!secret,
+      site: siteHost,
+      time: (/* @__PURE__ */ new Date()).toISOString()
+    });
+  });
+  app2.get("/api/autoseo/categories", async (c) => {
+    const secret = getSecret(c.env);
+    if (!verifyBearer2(c.req.header("authorization") ?? null, secret)) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    try {
+      const rows = await c.env.DB.prepare(
+        `SELECT slug as id, slug, name FROM categories WHERE status = 'active' ORDER BY name ASC LIMIT 200`
+      ).all();
+      const categories = (rows.results || []).map((r) => ({ id: r.slug || r.id, slug: r.slug, name: r.name }));
+      if (categories.length > 0) return c.json({ categories });
+    } catch {
+    }
+    return c.json({
+      categories: [
+        { id: "tech", slug: "cong-nghe", name: "C\xF4ng Ngh\u1EC7" },
+        { id: "ai", slug: "ai-search", name: "AI Search" },
+        { id: "life", slug: "doi-song", name: "\u0110\u1EDDi S\u1ED1ng" }
+      ]
+    });
+  });
+  app2.get("/api/autoseo/indexed-urls", async (c) => {
+    const secret = getSecret(c.env);
+    if (!verifyBearer2(c.req.header("authorization") ?? null, secret)) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    const limit = Math.max(1, Math.min(500, Number(c.req.query("limit") || "100")));
+    const base = getPublicSiteBase(c.env);
+    const rows = await c.env.DB.prepare(
+      `SELECT a.id, a.slug, r.title
+       FROM articles a
+       LEFT JOIN article_revisions r ON r.id = a.published_revision_id
+       WHERE a.status IN ('published','updated','corrected') AND a.slug IS NOT NULL
+       ORDER BY a.updated_at DESC
+       LIMIT ?`
+    ).bind(limit).all();
+    const items = (rows.results || []).map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      title: cleanAutoSeoText(r.title) || r.slug,
+      canonicalUrl: `${base}/bai-viet/${r.slug}`
+    }));
+    return c.json({ items });
+  });
+  app2.post("/api/autoseo/publish", async (c) => {
+    const secret = getSecret(c.env);
+    if (!secret) return c.json({ success: false, error: "AUTOSEO_PARTNER_SECRET not configured" }, 503);
+    const rawBody = await c.req.text();
+    if (rawBody.length > 2 * 1024 * 1024) return c.json({ success: false, error: "Payload too large" }, 413);
+    const hasTokenAuth = verifyApiKey(c.req.raw.headers, secret);
+    if (!hasTokenAuth) {
+      const sig = await verifySignature({
+        rawBody,
+        timestamp: c.req.header("x-autoseo-timestamp") ?? null,
+        nonce: c.req.header("x-autoseo-nonce") ?? null,
+        signature: c.req.header("x-autoseo-signature-256") ?? c.req.header("x-autoseo-signature") ?? null,
+        secret
+      });
+      if (!sig.ok) return c.json({ success: false, error: `Invalid signature: ${sig.reason}` }, 401);
+      const nonce = String(c.req.header("x-autoseo-nonce") || "");
+      if (!checkNonce(nonce)) return c.json({ success: false, error: "Replay detected" }, 409);
+    }
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return c.json({ success: false, error: "Invalid JSON" }, 400);
+    }
+    const title = cleanAutoSeoText(body.title);
+    const slug = slugify2(String(body.slug || title));
+    if (!title || !slug) return c.json({ success: false, error: "Missing title/slug" }, 400);
+    const contentMarkdown = normalizeMarkdownBody(
+      String(body.contentMarkdown || body.content || ""),
+      title
+    );
+    const contentHtmlRaw = sanitizeBasicHtml(
+      stripMarkdownFences(decodeEscapedUnicode(String(body.contentHtml || "")))
+    );
+    const content = contentMarkdown || contentHtmlRaw;
+    if (!content) return c.json({ success: false, error: "Missing content" }, 400);
+    const excerpt = cleanAutoSeoText(body.excerpt) || cleanAutoSeoText(stripHtml(content)).slice(0, 220);
+    const metaTitle = cleanAutoSeoText(
+      String(body.seo?.metaTitle || body.metaTitle || title)
+    ).slice(0, 120);
+    const metaDescription = cleanAutoSeoText(
+      String(body.seo?.metaDescription || body.metaDescription || excerpt)
+    ).slice(0, 300);
+    const heroImageUrl = String(body.featuredImage?.url || body.featuredImageUrl || "").trim() || null;
+    const categorySlug = pickCategorySlug(body) || null;
+    const keywords = Array.isArray(body.tags) ? body.tags.filter(Boolean).join(", ") : null;
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const base = getPublicSiteBase(c.env);
+    const canonicalUrl = `${base}/bai-viet/${slug}`;
+    const existing = await findArticleBySlug(c.env.DB, slug);
+    const articleId = existing?.id || crypto.randomUUID();
+    const storyId = existing?.storyId || crypto.randomUUID();
+    const revisionId = crypto.randomUUID();
+    await ensureStory(c.env.DB, storyId, title, now);
+    if (existing) {
+      await c.env.DB.prepare(
+        `UPDATE articles
+         SET status = 'published', slug = ?, category_slug = ?, hero_image_url = ?,
+             meta_title = ?, meta_description = ?, canonical_url = ?, og_image_url = ?,
+             keywords = ?, updated_at = ?
+         WHERE id = ?`
+      ).bind(slug, categorySlug, heroImageUrl, metaTitle, metaDescription, canonicalUrl, heroImageUrl, keywords, now, articleId).run();
+    } else {
+      await c.env.DB.prepare(
+        `INSERT INTO articles (
+           id, story_id, status, slug, category_slug, hero_image_url,
+           meta_title, meta_description, canonical_url, og_image_url, keywords,
+           source_count, is_breaking, is_trending, created_at, updated_at
+         ) VALUES (?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`
+      ).bind(articleId, storyId, slug, categorySlug, heroImageUrl, metaTitle, metaDescription, canonicalUrl, heroImageUrl, keywords, now, now).run();
+    }
+    const revCountRow = await c.env.DB.prepare(
+      `SELECT COALESCE(MAX(revision_number), 0) AS maxRev FROM article_revisions WHERE article_id = ?`
+    ).bind(articleId).first();
+    const nextRev = Number(revCountRow?.maxRev ?? 0) + 1;
+    await c.env.DB.prepare(
+      `INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).bind(revisionId, articleId, nextRev, title, content, excerpt, now).run();
+    await c.env.DB.prepare(
+      `UPDATE articles SET current_revision_id = ?, published_revision_id = ?, publish_key = ?, updated_at = ? WHERE id = ?`
+    ).bind(revisionId, revisionId, `${articleId}:${revisionId}`, now, articleId).run();
+    return c.json({
+      success: true,
+      articleId,
+      slug,
+      publishedUrl: `${base}/bai-viet/${slug}`,
+      status: "published"
+    }, 201);
+  });
+  app2.delete("/api/autoseo/articles/:id", async (c) => {
+    const secret = getSecret(c.env);
+    if (!verifyBearer2(c.req.header("authorization") ?? null, secret)) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    const id = c.req.param("id");
+    if (!id) return c.json({ error: "Missing id" }, 400);
+    const row = await c.env.DB.prepare(`SELECT id, status FROM articles WHERE id = ? OR slug = ? LIMIT 1`).bind(id, id).first();
+    if (!row) return c.json({ success: false, error: "Not found" }, 404);
+    await c.env.DB.prepare(`UPDATE articles SET status = 'retracted', updated_at = ? WHERE id = ?`).bind((/* @__PURE__ */ new Date()).toISOString(), row.id).run();
+    return c.json({ success: true, id: row.id, archived: true });
+  });
+}
+__name(registerAutoSeoPartnerRoutes, "registerAutoSeoPartnerRoutes");
+
 // src/index.ts
 var ApiError = class extends Error {
   static {
@@ -25609,6 +26014,7 @@ app.get("/", (c) => {
     }
   );
 });
+registerAutoSeoPartnerRoutes(app);
 app.get(
   "/healthz",
   (c) => c.json({
@@ -25838,6 +26244,37 @@ app.get("/recommendations", async (c) => {
   });
   return c.json({ candidates });
 });
+async function withEdgeCache(c, maxAge, sMaxAge, handler) {
+  const hasAuth = Boolean(c.req.raw.headers.get("authorization"));
+  const edgeCache = !hasAuth && typeof caches !== "undefined" ? caches.default : void 0;
+  const cacheKey = edgeCache ? new Request(c.req.url, { method: "GET" }) : void 0;
+  if (edgeCache && cacheKey) {
+    const cached2 = await edgeCache.match(cacheKey);
+    if (cached2) return cached2;
+  }
+  const res = await handler();
+  if (res.status === 200 && !hasAuth) {
+    const headers = new Headers(res.headers);
+    headers.set(
+      "Cache-Control",
+      `public, max-age=${maxAge}, s-maxage=${sMaxAge}, stale-while-revalidate=300`
+    );
+    const cacheable = new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers
+    });
+    if (edgeCache && cacheKey) {
+      try {
+        c.executionCtx?.waitUntil?.(edgeCache.put(cacheKey, cacheable.clone()));
+      } catch {
+      }
+    }
+    return cacheable;
+  }
+  return res;
+}
+__name(withEdgeCache, "withEdgeCache");
 app.get("/articles", async (c) => {
   const url2 = new URL(c.req.url);
   const pagination = validatePagination(url2.searchParams);
@@ -25848,23 +26285,29 @@ app.get("/articles", async (c) => {
       pagination.errors
     );
   }
+  const includeBody = url2.searchParams.get("fields") === "full";
   const idsParam = url2.searchParams.get("ids");
   if (idsParam) {
     const ids = idsParam.split(",").filter(Boolean);
     if (ids.length > 0) {
-      const rows = await getPublishedArticlesByIds(c.env.DB, ids);
-      return c.json({ rows });
+      return withEdgeCache(c, 30, 60, async () => {
+        const rows = await getPublishedArticlesByIds(c.env.DB, ids);
+        return c.json({ rows });
+      });
     }
   }
   const statusParam = url2.searchParams.get("status");
   const statusesParam = url2.searchParams.get("statuses");
   if (statusParam === null && statusesParam === null) {
     const categorySlug = url2.searchParams.get("category") ?? void 0;
-    const page = await listPublishedArticles(c.env.DB, {
-      ...pagination.value,
-      categorySlug
+    return withEdgeCache(c, 30, 60, async () => {
+      const page = await listPublishedArticles(c.env.DB, {
+        ...pagination.value,
+        categorySlug,
+        includeBody
+      });
+      return c.json(page);
     });
-    return c.json(page);
   }
   const identity = await verifyBearer(
     c.req.raw.headers.get("authorization"),
@@ -25906,6 +26349,21 @@ app.get("/articles", async (c) => {
   }
   return c.json({ rows: [] });
 });
+app.get("/articles/sitemap", async (c) => {
+  const url2 = new URL(c.req.url);
+  const rawLimit = Number(url2.searchParams.get("limit") || "50000");
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(5e4, Math.floor(rawLimit))) : 5e4;
+  return withEdgeCache(c, 60, 300, async () => {
+    const res = await c.env.DB.prepare(
+      `SELECT id, slug, canonical_url AS canonicalUrl, updated_at AS updatedAt
+       FROM articles
+       WHERE status IN ('published', 'updated', 'corrected')
+       ORDER BY updated_at DESC, id DESC
+       LIMIT ?`
+    ).bind(limit).all();
+    return c.json({ rows: res.results ?? [] });
+  });
+});
 app.get("/articles/counts", async (c) => {
   const identity = await verifyBearer(
     c.req.raw.headers.get("authorization"),
@@ -25926,14 +26384,16 @@ app.get("/articles/counts", async (c) => {
 });
 app.get("/articles/:id", async (c) => {
   const id = c.req.param("id");
-  const article = await getPublishedArticle(c.env.DB, id);
-  if (!article) {
-    throw notFound(
-      "ARTICLE_NOT_FOUND",
-      `article ${id} not found or not published`
-    );
-  }
-  return c.json({ article });
+  return withEdgeCache(c, 60, 120, async () => {
+    const article = await getPublishedArticle(c.env.DB, id);
+    if (!article) {
+      throw notFound(
+        "ARTICLE_NOT_FOUND",
+        `article ${id} not found or not published`
+      );
+    }
+    return c.json({ article });
+  });
 });
 app.patch(
   "/articles/:id",
@@ -26065,12 +26525,16 @@ app.get("/stats/summary", async (c) => {
   });
 });
 app.get("/stories", async (c) => {
-  const rows = await listStoryAggregates(c.env.DB);
-  return c.json({ rows });
+  return withEdgeCache(c, 60, 120, async () => {
+    const rows = await listStoryAggregates(c.env.DB);
+    return c.json({ rows });
+  });
 });
 app.get("/categories", async (c) => {
-  const categories = await listActiveCategories(c.env.DB);
-  return c.json({ categories });
+  return withEdgeCache(c, 300, 600, async () => {
+    const categories = await listActiveCategories(c.env.DB);
+    return c.json({ categories });
+  });
 });
 app.get("/sources", async (c) => {
   const url2 = new URL(c.req.url);
@@ -26534,7 +26998,11 @@ app.onError((error62, c) => {
     logger?.warn("request_rejected", { path, code: error62.code });
     return errorResponse(error62);
   }
-  logger?.error("request_failed", { path, code: "INTERNAL_ERROR" });
+  logger?.error("request_failed", {
+    path,
+    code: "INTERNAL_ERROR",
+    errorMessage: error62 instanceof Error ? error62.message : String(error62)
+  });
   return errorResponse(
     new ApiError(
       "INTERNAL_ERROR",

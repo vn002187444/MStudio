@@ -184,6 +184,11 @@ function isAdminAuthorized(req, url) {
 
 let ingestRunning = false;
 let lastIngestSummary = null;
+let sitemapCache = { limit: 0, body: "", expiresAt: 0 };
+
+function invalidateSitemapCache() {
+  sitemapCache = { limit: 0, body: "", expiresAt: 0 };
+}
 
 function triggerBackgroundIngest(maxFeeds, sourceLabel) {
   if (ingestRunning) {
@@ -198,6 +203,7 @@ function triggerBackgroundIngest(maxFeeds, sourceLabel) {
   child.on("exit", (code) => {
     ingestRunning = false;
     lastIngestSummary = { sourceLabel, maxFeeds, exitCode: code, finishedAt: new Date().toISOString() };
+    invalidateSitemapCache();
     runWalCheckpoint(sourceLabel);
   });
   child.on("error", (err) => {
@@ -320,6 +326,7 @@ const server = http.createServer(async (req, res) => {
           ensureAutoSeoTable();
           sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?)`)
             .run(`autoseo_${existingArticle.id}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso);
+          invalidateSitemapCache();
           return sendJson(res, 200, { success: true, articleId: existingArticle.id, publishedUrl, url: publishedUrl, slug, updated: true });
         }
 
@@ -338,6 +345,7 @@ const server = http.createServer(async (req, res) => {
         sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?)`)
           .run(`autoseo_${articleId}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso);
 
+        invalidateSitemapCache();
         return sendJson(res, 200, { success: true, articleId, publishedUrl, url: publishedUrl, slug, created: true });
       }
 
@@ -348,6 +356,7 @@ const server = http.createServer(async (req, res) => {
         const nowIso = new Date().toISOString();
         const info = sqlite.prepare("DELETE FROM autoseo_articles WHERE id = ? OR id = ? OR slug = ?").run(target, `autoseo_${rawId}`, target);
         const coreInfo = sqlite.prepare("UPDATE articles SET status = 'retracted', updated_at = ? WHERE id = ? OR slug = ?").run(nowIso, rawId, target);
+        if (info.changes > 0 || coreInfo.changes > 0) invalidateSitemapCache();
         return sendJson(res, 200, { success: true, deleted: info.changes > 0 || coreInfo.changes > 0, target });
       }
 
@@ -396,6 +405,7 @@ const server = http.createServer(async (req, res) => {
         const { runIngest } = await import("./ingest.js");
         const summary = await runIngest({ maxFeeds });
         lastIngestSummary = summary;
+        invalidateSitemapCache();
         const checkpoint = runWalCheckpoint("Admin-Ingest");
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ ok: true, summary, checkpoint }));
@@ -423,6 +433,7 @@ const server = http.createServer(async (req, res) => {
 
       const apply = url.searchParams.get("apply") === "true" || url.searchParams.get("apply") === "1";
       const summary = runCleanup(sqlite, apply);
+      if (apply) invalidateSitemapCache();
       const checkpoint = apply ? runWalCheckpoint("Admin-Cleanup") : undefined;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ ok: true, summary, ...(checkpoint ? { checkpoint } : {}) }));
@@ -451,6 +462,35 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Lightweight Sitemap Endpoint (60s in-memory cache on BKNS SQLite)
+    if (url.pathname === "/articles/sitemap" && method === "GET") {
+      const rawLimit = Number(url.searchParams.get("limit") || "50000");
+      const limit = Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(50000, Math.floor(rawLimit)))
+        : 50000;
+      const nowMs = Date.now();
+      let payloadJson = "";
+      if (sitemapCache.body && sitemapCache.limit === limit && nowMs < sitemapCache.expiresAt) {
+        payloadJson = sitemapCache.body;
+      } else {
+        const rows = sqlite.prepare(
+          `SELECT id, slug, canonical_url AS canonicalUrl, updated_at AS updatedAt
+           FROM articles
+           WHERE status IN ('published', 'updated', 'corrected')
+           ORDER BY updated_at DESC, id DESC
+           LIMIT ?`
+        ).all(limit);
+        payloadJson = JSON.stringify({ rows });
+        sitemapCache = { limit, body: payloadJson, expiresAt: nowMs + 60_000 };
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
+      });
+      res.end(payloadJson);
+      return;
+    }
+
     // Admin Delta Endpoint for daily D1 sync
     if (url.pathname === "/api/admin/delta" && method === "GET") {
       const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
@@ -467,12 +507,50 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
+      const mode = (url.searchParams.get("mode") || "created").trim().toLowerCase();
       const since = url.searchParams.get("since") || "1970-01-01T00:00:00.000Z";
-      const limit = Math.min(Number(url.searchParams.get("limit")) || 300, 1000);
+      const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit")) || 300, 1000));
+      const idsParam = url.searchParams.get("ids");
+      const slugsParam = url.searchParams.get("slugs");
 
-      const articles = sqlite.prepare(
-        "SELECT * FROM articles WHERE created_at > ? ORDER BY created_at ASC LIMIT ?"
-      ).all(since, limit);
+      let articles = [];
+      if (idsParam) {
+        const ids = idsParam.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 200);
+        if (ids.length > 0) {
+          const ph = ids.map(() => "?").join(",");
+          articles = sqlite.prepare(`SELECT * FROM articles WHERE id IN (${ph})`).all(...ids);
+        }
+      } else if (slugsParam) {
+        const slugs = slugsParam.split(",").map((s) => s.trim()).filter(Boolean).slice(0, 200);
+        if (slugs.length > 0) {
+          const ph = slugs.map(() => "?").join(",");
+          articles = sqlite.prepare(`SELECT * FROM articles WHERE slug IN (${ph})`).all(...slugs);
+        }
+      } else if (mode === "autoseo") {
+        ensureAutoSeoTable();
+        articles = sqlite.prepare(
+          `SELECT DISTINCT a.*
+           FROM articles a
+           LEFT JOIN article_revisions r ON r.id = a.published_revision_id
+           WHERE a.status IN ('published', 'updated', 'corrected')
+             AND (
+               a.slug IN (SELECT slug FROM autoseo_articles)
+               OR ('autoseo_' || a.id) IN (SELECT id FROM autoseo_articles)
+               OR r.summary LIKE 'Phân tích chuyên sâu về%'
+               OR r.body LIKE '%\`\`\`markdown%'
+             )
+           ORDER BY a.updated_at DESC, a.id ASC
+           LIMIT ?`
+        ).all(limit);
+      } else if (mode === "updated") {
+        articles = sqlite.prepare(
+          "SELECT * FROM articles WHERE updated_at > ? ORDER BY updated_at ASC, id ASC LIMIT ?"
+        ).all(since, limit);
+      } else {
+        articles = sqlite.prepare(
+          "SELECT * FROM articles WHERE created_at > ? ORDER BY created_at ASC LIMIT ?"
+        ).all(since, limit);
+      }
 
       const articleIds = articles.map((a) => a.id);
       const storyIds = [...new Set(articles.map((a) => a.story_id).filter(Boolean))];
@@ -492,6 +570,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         ok: true,
+        mode,
         since,
         count: articles.length,
         articles,
@@ -590,6 +669,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (importedArticles > 0 || importedStories > 0 || importedRevisions > 0) {
+        invalidateSitemapCache();
         runWalCheckpoint("Import-Delta");
       }
       return sendJson(res, 200, { ok: true, importedStories, importedArticles, importedRevisions });
