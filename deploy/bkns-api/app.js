@@ -134,19 +134,68 @@ function ensureAutoSeoTable() {
   `);
 }
 
+const CATEGORY_ALIAS_MAP = {
+  "tin-tuc-ai": "ai-channel",
+  "tin-ai": "ai-channel",
+  "ai": "ai-channel",
+  "ai-agent": "ai-channel",
+  "ai-agents": "ai-channel",
+  "artificial-intelligence": "ai-channel",
+  "machine-learning": "ai-channel",
+  "llm": "ai-channel",
+  "chatbot": "ai-channel",
+  "tech": "cong-nghe",
+  "technology": "cong-nghe",
+  "phan-mem": "cong-nghe",
+  "software": "cong-nghe",
+  "cloud": "cong-nghe",
+  "devops": "cong-nghe",
+  "cybersecurity": "cong-nghe",
+  "security": "cong-nghe",
+  "crypto": "blockchain",
+  "web3": "blockchain",
+  "world": "the-gioi",
+  "business": "kinh-doanh",
+  "startup": "kinh-doanh",
+  "economy": "kinh-te",
+  "finance": "kinh-te",
+  "science": "khoa-hoc",
+  "education": "giao-duc",
+  "edtech": "giao-duc",
+  "health": "suc-khoe",
+  "entertainment": "giai-tri",
+  "life": "doi-song",
+  "lifestyle": "doi-song",
+  "sport": "the-thao",
+  "sports": "the-thao",
+  "auto": "xe",
+  "car": "xe",
+  "news": "thoi-su",
+};
+
 function normalizeCategorySlug(raw) {
+  const candidates = [];
+  const pushCandidate = (val) => {
+    const s = slugify(val);
+    if (!s) return;
+    if (CATEGORY_ALIAS_MAP[s]) candidates.push(CATEGORY_ALIAS_MAP[s]);
+    candidates.push(s);
+  };
   if (Array.isArray(raw)) {
     for (const item of raw) {
       const s = typeof item === "string" ? item : (item && typeof item === "object" ? (item.slug || item.name || "") : "");
-      const v = slugify(s);
-      if (v) return v;
+      if (s) pushCandidate(s);
     }
+  } else if (typeof raw === "string") {
+    pushCandidate(raw);
   }
-  if (typeof raw === "string") {
-    const v = slugify(raw);
-    if (v) return v;
+  const checkStmt = sqlite.prepare("SELECT slug FROM categories WHERE slug = ? LIMIT 1");
+  for (const cand of candidates) {
+    const found = checkStmt.get(cand);
+    if (found && found.slug) return found.slug;
   }
-  return "thoi-su";
+  const fallback = checkStmt.get("cong-nghe") || checkStmt.get("thoi-su") || sqlite.prepare("SELECT slug FROM categories LIMIT 1").get();
+  return (fallback && fallback.slug) || "thoi-su";
 }
 
 async function readJsonBody(req) {

@@ -111,3 +111,48 @@ test("POST /api/autoseo/publish strips markdown fences, unicode escapes, and dup
     close();
   }
 });
+
+test("POST /api/autoseo/publish maps alias/unknown categories without FOREIGN KEY failure", async () => {
+  const { env, close } = await setup();
+  try {
+    const res1 = await worker.fetch(
+      new Request("https://api.example.com/api/autoseo/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-autoseo-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Bài test ánh xạ chuyên mục Tin tức AI cho MStudio",
+          slug: "test-category-mapping-tin-tuc-ai",
+          contentMarkdown: "Nội dung bài viết kiểm thử chuyên mục Tin tức AI và Công nghệ tự động.",
+          categories: ["Tin tức AI", "Công nghệ"],
+        }),
+      }),
+      env,
+      { waitUntil: () => {} } as unknown as ExecutionContext,
+    );
+    assert.equal(res1.status, 201);
+
+    const res2 = await worker.fetch(
+      new Request("https://api.example.com/api/autoseo/publish", {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-autoseo-secret",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          title: "Bài test fallback chuyên mục hoàn toàn lạ không gây lỗi FK",
+          slug: "test-unknown-category-fallback-fk",
+          contentMarkdown: "Nội dung kiểm thử khi nguồn gửi lên chuyên mục chưa tồn tại trong bảng categories.",
+          categories: ["chuyen-muc-la-chua-seed"],
+        }),
+      }),
+      env,
+      { waitUntil: () => {} } as unknown as ExecutionContext,
+    );
+    assert.equal(res2.status, 201);
+  } finally {
+    close();
+  }
+});

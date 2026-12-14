@@ -312,11 +312,69 @@ type PublishBody = {
   sourceAttribution?: { sourceName?: string; sourceUrl?: string };
 };
 
-function pickCategorySlug(body: PublishBody): string | undefined {
-  const first = body.categories?.[0] ?? body.category;
-  if (!first) return undefined;
-  if (typeof first === "string") return slugify(first);
-  return slugify(first.slug || first.name || "") || undefined;
+const CATEGORY_ALIAS_MAP: Record<string, string> = {
+  "tin-tuc-ai": "ai-channel",
+  "tin-ai": "ai-channel",
+  ai: "ai-channel",
+  "ai-agent": "ai-channel",
+  "ai-agents": "ai-channel",
+  "artificial-intelligence": "ai-channel",
+  "machine-learning": "ai-channel",
+  llm: "ai-channel",
+  chatbot: "ai-channel",
+  tech: "cong-nghe",
+  technology: "cong-nghe",
+  "phan-mem": "cong-nghe",
+  software: "cong-nghe",
+  cloud: "cong-nghe",
+  devops: "cong-nghe",
+  cybersecurity: "cong-nghe",
+  security: "cong-nghe",
+  crypto: "blockchain",
+  web3: "blockchain",
+  world: "the-gioi",
+  business: "kinh-doanh",
+  startup: "kinh-doanh",
+  economy: "kinh-te",
+  finance: "kinh-te",
+  science: "khoa-hoc",
+  education: "giao-duc",
+  edtech: "giao-duc",
+  health: "suc-khoe",
+  entertainment: "giai-tri",
+  life: "doi-song",
+  lifestyle: "doi-song",
+  sport: "the-thao",
+  sports: "the-thao",
+  auto: "xe",
+  car: "xe",
+  news: "thoi-su",
+};
+
+async function resolveValidCategorySlug(db: D1Database, body: PublishBody): Promise<string | null> {
+  const candidates: string[] = [];
+  const pushCandidate = (raw: string) => {
+    const s = slugify(raw);
+    if (!s) return;
+    if (CATEGORY_ALIAS_MAP[s]) candidates.push(CATEGORY_ALIAS_MAP[s]);
+    candidates.push(s);
+  };
+  if (Array.isArray(body.categories)) {
+    for (const item of body.categories) {
+      const val = typeof item === "string" ? item : item?.slug || item?.name || "";
+      if (val) pushCandidate(val);
+    }
+  }
+  if (body.category) pushCandidate(body.category);
+
+  for (const cand of candidates) {
+    const found = await db.prepare(`SELECT slug FROM categories WHERE slug = ? LIMIT 1`).bind(cand).first<{ slug: string }>();
+    if (found?.slug) return found.slug;
+  }
+  const fallback =
+    (await db.prepare(`SELECT slug FROM categories WHERE slug = 'cong-nghe' LIMIT 1`).first<{ slug: string }>()) ??
+    (await db.prepare(`SELECT slug FROM categories LIMIT 1`).first<{ slug: string }>());
+  return fallback?.slug ?? null;
 }
 
 async function ensureStory(db: D1Database, storyId: string, title: string, now: string) {
@@ -445,7 +503,7 @@ export function registerAutoSeoPartnerRoutes(app: Hono<AppEnv>) {
       String(body.seo?.metaDescription || body.metaDescription || excerpt),
     ).slice(0, 300);
     const heroImageUrl = String(body.featuredImage?.url || body.featuredImageUrl || "").trim() || null;
-    const categorySlug = pickCategorySlug(body) || null;
+    const categorySlug = await resolveValidCategorySlug(c.env.DB, body);
     const keywords = Array.isArray(body.tags) ? body.tags.filter(Boolean).join(", ") : null;
     const now = new Date().toISOString();
     const base = getPublicSiteBase(c.env as unknown as Record<string, unknown>);
