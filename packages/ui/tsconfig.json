@@ -11,5 +11,6 @@
     "emitDeclarationOnly": true,
     "outDir": "dist"
   },
-  "include": ["src/**/*", "tokens.ts"]
+  "include": ["src/**/*", "tokens.ts"],
+  "exclude": ["src/__tests__/**"]
 }

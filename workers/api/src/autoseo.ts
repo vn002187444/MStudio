@@ -64,9 +64,166 @@ function checkNonce(nonce: string): boolean {
   return true;
 }
 
+function verifyApiKey(headers: Headers, secret: string): boolean {
+  if (!secret) return false;
+  const authHeader = headers.get("authorization");
+  if (authHeader && timingSafeEqual(authHeader, `Bearer ${secret}`)) return true;
+  const apiKey = headers.get("x-api-key") || headers.get("x-autoseo-key");
+  if (apiKey && timingSafeEqual(apiKey.trim(), secret)) return true;
+  return false;
+}
+
 function verifyBearer(authHeader: string | null, secret: string): boolean {
   if (!secret || !authHeader) return false;
   return timingSafeEqual(authHeader, `Bearer ${secret}`);
+}
+
+function decodeEscapedUnicode(text: string): string {
+  if (!text || !text.includes("\\u")) return text || "";
+  return text.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  );
+}
+
+function stripMarkdownFences(text: string): string {
+  if (!text) return "";
+  const normalized = text
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .trim();
+  if (!normalized) return "";
+  const lines = normalized.split("\n");
+  const out: string[] = [];
+  let inNonMarkdownCodeBlock = false;
+  let strippedMarkdownWrapper = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const openMatch = /^```([a-zA-Z0-9_-]*)$/.exec(trimmed);
+    if (openMatch) {
+      const lang = (openMatch[1] || "").toLowerCase();
+      if (!inNonMarkdownCodeBlock) {
+        if (
+          lang === "markdown" ||
+          lang === "md" ||
+          lang === "html" ||
+          lang === "txt" ||
+          lang === "text"
+        ) {
+          strippedMarkdownWrapper = true;
+          continue;
+        }
+        if (lang === "") {
+          if (i === 0 || i === lines.length - 1 || strippedMarkdownWrapper) {
+            continue;
+          }
+          const hasClosing = lines.slice(i + 1).some((l) => l.trim() === "```");
+          if (!hasClosing) continue;
+          inNonMarkdownCodeBlock = true;
+          out.push(lines[i]);
+          continue;
+        }
+        inNonMarkdownCodeBlock = true;
+        out.push(lines[i]);
+        continue;
+      } else if (lang === "") {
+        inNonMarkdownCodeBlock = false;
+        out.push(lines[i]);
+        continue;
+      }
+    }
+    out.push(lines[i]);
+  }
+
+  return out
+    .join("\n")
+    .replace(/^\s*```(?:markdown|md|html|txt|text)?\s*\n?/i, "")
+    .replace(/\n?\s*```\s*$/i, "")
+    .trim();
+}
+
+function normalizeTextForComparison(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function normalizeMarkdownBody(raw?: string | null, articleTitle?: string): string {
+  if (!raw) return "";
+  const decoded = decodeEscapedUnicode(raw)
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\\r/g, "\n");
+  const unfenced = stripMarkdownFences(decoded);
+  if (!unfenced) return "";
+
+  const normalizedTitle = articleTitle ? normalizeTextForComparison(articleTitle) : "";
+  const lines = unfenced.split("\n");
+  const processed: string[] = [];
+  let seenContent = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!seenContent && !trimmed) continue;
+
+    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const rawHeadingText = headingMatch[2].trim();
+      const hasExplicitH1Marker = /^H1:\s*/i.test(rawHeadingText);
+      const cleanedHeadingText = rawHeadingText.replace(/^H[1-6]:\s*/i, "").trim();
+
+      if (!seenContent && (level === 1 || hasExplicitH1Marker)) {
+        const normHeading = normalizeTextForComparison(cleanedHeadingText);
+        if (
+          hasExplicitH1Marker ||
+          !normalizedTitle ||
+          normHeading === normalizedTitle ||
+          normHeading.startsWith(normalizedTitle) ||
+          normalizedTitle.startsWith(normHeading)
+        ) {
+          seenContent = true;
+          continue;
+        }
+      }
+
+      seenContent = true;
+      const targetLevel = level === 1 ? 2 : level;
+      if (processed.length > 0 && processed[processed.length - 1] !== "") {
+        processed.push("");
+      }
+      processed.push(`${"#".repeat(targetLevel)} ${cleanedHeadingText}`);
+      processed.push("");
+      continue;
+    }
+
+    seenContent = true;
+    const isListLine = /^[-*]\s+/.test(trimmed) || /^\d+\.\s+/.test(trimmed);
+    const prevLine = processed[processed.length - 1] ?? "";
+    const prevIsList =
+      /^[-*]\s+/.test(prevLine.trim()) || /^\d+\.\s+/.test(prevLine.trim());
+
+    if (isListLine && processed.length > 0 && prevLine !== "" && !prevIsList) {
+      processed.push("");
+    }
+    processed.push(line);
+  }
+
+  return processed.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function cleanAutoSeoText(raw?: string | null): string {
+  if (!raw) return "";
+  const unfenced = stripMarkdownFences(decodeEscapedUnicode(raw)).replace(
+    /```(?:markdown|md|html|txt|text)?/gi,
+    "",
+  );
+  return unfenced.replace(/<[^>]*>?/gm, "").replace(/\s+/g, " ").trim();
 }
 
 function slugify(input: string): string {
@@ -133,13 +290,14 @@ function sanitizeBasicHtml(html: string): string {
 
 function getPublicSiteBase(env: Record<string, unknown>): string {
   const configured = String(env.PUBLIC_SITE_URL || env.NEWS_SITE_URL || "").trim();
-  return (configured || "https://news.minds.io.vn").replace(/\/+$/, "");
+  return (configured || "https://mstudio.minds.io.vn").replace(/\/+$/, "");
 }
 
 type PublishBody = {
   title?: string;
   slug?: string;
   excerpt?: string;
+  content?: string;
   contentMarkdown?: string;
   contentHtml?: string;
   metaTitle?: string;
@@ -147,6 +305,7 @@ type PublishBody = {
   featuredImage?: { url?: string; alt?: string };
   featuredImageUrl?: string;
   categories?: Array<string | { slug?: string; name?: string }>;
+  category?: string;
   tags?: string[];
   seo?: { metaTitle?: string; metaDescription?: string; schemaJsonLd?: string };
   schemaJsonLd?: string;
@@ -154,7 +313,7 @@ type PublishBody = {
 };
 
 function pickCategorySlug(body: PublishBody): string | undefined {
-  const first = body.categories?.[0];
+  const first = body.categories?.[0] ?? body.category;
   if (!first) return undefined;
   if (typeof first === "string") return slugify(first);
   return slugify(first.slug || first.name || "") || undefined;
@@ -181,11 +340,13 @@ async function findArticleBySlug(db: D1Database, slug: string) {
 export function registerAutoSeoPartnerRoutes(app: Hono<AppEnv>) {
   app.get("/api/autoseo/health", (c) => {
     const secret = getSecret(c.env as unknown as Record<string, unknown>);
+    const base = getPublicSiteBase(c.env as unknown as Record<string, unknown>);
+    const siteHost = base.replace(/^https?:\/\//, "");
     return c.json({
       status: "ok",
       protocolVersion: PROTOCOL_VERSION,
       canPublish: !!secret,
-      site: "news.minds.io.vn",
+      site: siteHost,
       time: new Date().toISOString(),
     });
   });
@@ -231,7 +392,7 @@ export function registerAutoSeoPartnerRoutes(app: Hono<AppEnv>) {
     const items = (rows.results || []).map((r) => ({
       id: r.id,
       slug: r.slug,
-      title: r.title || r.slug,
+      title: cleanAutoSeoText(r.title) || r.slug,
       canonicalUrl: `${base}/bai-viet/${r.slug}`,
     }));
     return c.json({ items });
@@ -243,37 +404,52 @@ export function registerAutoSeoPartnerRoutes(app: Hono<AppEnv>) {
     const rawBody = await c.req.text();
     if (rawBody.length > 2 * 1024 * 1024) return c.json({ success: false, error: "Payload too large" }, 413);
 
-    const sig = await verifySignature({
-      rawBody,
-      timestamp: c.req.header("x-autoseo-timestamp") ?? null,
-      nonce: c.req.header("x-autoseo-nonce") ?? null,
-      signature: c.req.header("x-autoseo-signature-256") ?? null,
-      secret,
-    });
-    if (!sig.ok) return c.json({ success: false, error: `Invalid signature: ${sig.reason}` }, 401);
-    const nonce = String(c.req.header("x-autoseo-nonce") || "");
-    if (!checkNonce(nonce)) return c.json({ success: false, error: "Replay detected" }, 409);
+    const hasTokenAuth = verifyApiKey(c.req.raw.headers, secret);
+    if (!hasTokenAuth) {
+      const sig = await verifySignature({
+        rawBody,
+        timestamp: c.req.header("x-autoseo-timestamp") ?? null,
+        nonce: c.req.header("x-autoseo-nonce") ?? null,
+        signature: c.req.header("x-autoseo-signature-256") ?? c.req.header("x-autoseo-signature") ?? null,
+        secret,
+      });
+      if (!sig.ok) return c.json({ success: false, error: `Invalid signature: ${sig.reason}` }, 401);
+      const nonce = String(c.req.header("x-autoseo-nonce") || "");
+      if (!checkNonce(nonce)) return c.json({ success: false, error: "Replay detected" }, 409);
+    }
 
     let body: PublishBody;
     try { body = JSON.parse(rawBody); } catch { return c.json({ success: false, error: "Invalid JSON" }, 400); }
 
-    const title = String(body.title || "").trim();
-    const slug = String(body.slug || slugify(title)).trim();
+    const title = cleanAutoSeoText(body.title);
+    const slug = slugify(String(body.slug || title));
     if (!title || !slug) return c.json({ success: false, error: "Missing title/slug" }, 400);
 
-    const contentHtmlRaw = String(body.contentHtml || "").trim();
-    const contentMarkdown = String(body.contentMarkdown || "").trim();
-    const content = sanitizeBasicHtml(contentHtmlRaw || (contentMarkdown ? markdownToBasicHtml(contentMarkdown) : ""));
+    const contentMarkdown = normalizeMarkdownBody(
+      String(body.contentMarkdown || body.content || ""),
+      title,
+    );
+    const contentHtmlRaw = sanitizeBasicHtml(
+      stripMarkdownFences(decodeEscapedUnicode(String(body.contentHtml || ""))),
+    );
+    const content = contentMarkdown || contentHtmlRaw;
     if (!content) return c.json({ success: false, error: "Missing content" }, 400);
 
-    const excerpt = String(body.excerpt || "").trim() || stripHtml(content).slice(0, 220);
-    const metaTitle = String(body.seo?.metaTitle || body.metaTitle || title).slice(0, 120);
-    const metaDescription = String(body.seo?.metaDescription || body.metaDescription || excerpt).slice(0, 300);
+    const excerpt =
+      cleanAutoSeoText(body.excerpt) ||
+      cleanAutoSeoText(stripHtml(content)).slice(0, 220);
+    const metaTitle = cleanAutoSeoText(
+      String(body.seo?.metaTitle || body.metaTitle || title),
+    ).slice(0, 120);
+    const metaDescription = cleanAutoSeoText(
+      String(body.seo?.metaDescription || body.metaDescription || excerpt),
+    ).slice(0, 300);
     const heroImageUrl = String(body.featuredImage?.url || body.featuredImageUrl || "").trim() || null;
     const categorySlug = pickCategorySlug(body) || null;
     const keywords = Array.isArray(body.tags) ? body.tags.filter(Boolean).join(", ") : null;
     const now = new Date().toISOString();
     const base = getPublicSiteBase(c.env as unknown as Record<string, unknown>);
+    const canonicalUrl = `${base}/bai-viet/${slug}`;
 
     const existing = await findArticleBySlug(c.env.DB, slug);
     const articleId = existing?.id || crypto.randomUUID();
@@ -286,16 +462,18 @@ export function registerAutoSeoPartnerRoutes(app: Hono<AppEnv>) {
       await c.env.DB.prepare(
         `UPDATE articles
          SET status = 'published', slug = ?, category_slug = ?, hero_image_url = ?,
-             meta_title = ?, meta_description = ?, keywords = ?, updated_at = ?
+             meta_title = ?, meta_description = ?, canonical_url = ?, og_image_url = ?,
+             keywords = ?, updated_at = ?
          WHERE id = ?`,
-      ).bind(slug, categorySlug, heroImageUrl, metaTitle, metaDescription, keywords, now, articleId).run();
+      ).bind(slug, categorySlug, heroImageUrl, metaTitle, metaDescription, canonicalUrl, heroImageUrl, keywords, now, articleId).run();
     } else {
       await c.env.DB.prepare(
         `INSERT INTO articles (
            id, story_id, status, slug, category_slug, hero_image_url,
-           meta_title, meta_description, keywords, source_count, is_breaking, is_trending, created_at, updated_at
-         ) VALUES (?, ?, 'published', ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
-      ).bind(articleId, storyId, slug, categorySlug, heroImageUrl, metaTitle, metaDescription, keywords, now, now).run();
+           meta_title, meta_description, canonical_url, og_image_url, keywords,
+           source_count, is_breaking, is_trending, created_at, updated_at
+         ) VALUES (?, ?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?)`,
+      ).bind(articleId, storyId, slug, categorySlug, heroImageUrl, metaTitle, metaDescription, canonicalUrl, heroImageUrl, keywords, now, now).run();
     }
 
     const revCountRow = await c.env.DB.prepare(

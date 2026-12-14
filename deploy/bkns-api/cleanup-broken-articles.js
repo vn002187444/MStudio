@@ -10,6 +10,7 @@
 import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { cleanText, normalizeMarkdownBody } from "./markdown-clean.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
@@ -87,7 +88,7 @@ export function runCleanup(db, apply = false) {
   if (apply) db.exec("BEGIN IMMEDIATE");
   try {
     for (const row of rows) {
-      const title = sanitizeText(row.title || row.meta_title || "");
+      const title = cleanText(sanitizeText(row.title || row.meta_title || ""));
       const normTitle = title.toLowerCase();
 
       // 1. Retract exact duplicate titles (keep newest since ordered DESC)
@@ -98,25 +99,28 @@ export function runCleanup(db, apply = false) {
       }
       seenTitles.add(normTitle);
 
+      const rawTitle = row.title || "";
       const rawSummary = row.summary || "";
       const rawBody = row.body || "";
       const hasGoogleNewsLeak = /news\.google\.com\/rss\/articles/i.test(rawSummary + rawBody);
       const hasHtmlLeak = /<(a|font|div|p|br|span)\b|&(lt|gt);/i.test(rawSummary + rawBody);
       const hasBoilerplate = /Diễn biến trọng tâm sự kiện|Thông tin chi tiết và xác minh nguồn tin/i.test(rawBody);
+      const hasFenceOrUnicodeLeak = /```(?:markdown|md|html|txt|text)?|\\u[0-9a-fA-F]{4}|^#{1,2}\s*H1:/im.test(
+        `${rawTitle}\n${rawSummary}\n${rawBody}`
+      );
 
-      if (hasGoogleNewsLeak || hasHtmlLeak || hasBoilerplate) {
-        const cleanSummary = sanitizeText(rawSummary);
-        const cleanBody = stripBoilerplate(
-          rawBody
-            .split(/\n{2,}/)
-            .map((p) => {
-              const t = p.trim();
-              if (t.startsWith("---") || t.startsWith("*Nguồn tin:") || /^#{2,3}\s+/.test(t)) return t;
-              return sanitizeText(t);
-            })
-            .filter(Boolean)
-            .join("\n\n")
-        );
+      if (hasGoogleNewsLeak || hasHtmlLeak || hasBoilerplate || hasFenceOrUnicodeLeak) {
+        const cleanSummary = cleanText(sanitizeText(rawSummary));
+        const sanitizedParagraphs = rawBody
+          .split(/\n{2,}/)
+          .map((p) => {
+            const t = p.trim();
+            if (t.startsWith("---") || t.startsWith("*Nguồn tin:") || /^#{1,4}\s+/.test(t) || /^```/.test(t)) return t;
+            return sanitizeText(t);
+          })
+          .filter(Boolean)
+          .join("\n\n");
+        const cleanBody = normalizeMarkdownBody(stripBoilerplate(sanitizedParagraphs), title);
 
         const bodyWithoutFooter = cleanBody.split(/\n---\n/)[0].trim();
         const wordCount = bodyWithoutFooter.split(/\s+/).filter(Boolean).length;

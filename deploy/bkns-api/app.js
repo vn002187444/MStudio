@@ -8,6 +8,11 @@ import crypto from "node:crypto";
 import { createD1Adapter } from "./d1-adapter.js";
 import worker from "./worker.js";
 import { runCleanup } from "./cleanup-broken-articles.js";
+import {
+  cleanText,
+  normalizeMarkdownBody,
+  stripMarkdownFences,
+} from "./markdown-clean.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
@@ -252,17 +257,18 @@ const server = http.createServer(async (req, res) => {
       if (method === "GET" && action === "indexed-urls") {
         const limit = Math.max(1, Math.min(200, parseInt(url.searchParams.get("limit") || "100", 10)));
         const rows = sqlite.prepare(
-          `SELECT id, slug, title, canonical_url, category_slug
-           FROM articles
-           WHERE status = 'published' AND slug IS NOT NULL
-           ORDER BY created_at DESC
+          `SELECT a.id, a.slug, COALESCE(r.title, a.meta_title, a.slug) AS title, a.canonical_url, a.category_slug
+           FROM articles a
+           LEFT JOIN article_revisions r ON r.id = a.published_revision_id
+           WHERE a.status IN ('published', 'updated', 'corrected') AND a.slug IS NOT NULL
+           ORDER BY a.updated_at DESC, a.id DESC
            LIMIT ?`
         ).all(limit);
         const base = "https://mstudio.minds.io.vn";
         const items = rows.map((r) => ({
           id: r.id,
           slug: r.slug,
-          title: r.title,
+          title: cleanText(r.title || "") || r.slug,
           canonicalUrl: r.canonical_url || `${base}/bai-viet/${r.slug}`,
         }));
         return sendJson(res, 200, { items });
@@ -278,12 +284,12 @@ const server = http.createServer(async (req, res) => {
         if (!data || typeof data !== "object") {
           return sendJson(res, 400, { success: false, error: "Invalid JSON payload" });
         }
-        const title = String(data.title || "").trim();
+        const title = cleanText(String(data.title || ""));
         const slug = slugify(data.slug || title);
-        const contentMarkdown = String(data.contentMarkdown || data.content || "").trim();
-        const contentHtml = String(data.contentHtml || "").trim();
-        const plainBody = (contentMarkdown || contentHtml.replace(/<[^>]*>?/g, " ").replace(/\s+/g, " ")).trim();
-        const excerpt = String(data.excerpt || data.seo?.metaDescription || "").trim().slice(0, 500);
+        const contentMarkdown = normalizeMarkdownBody(String(data.contentMarkdown || data.content || ""), title);
+        const contentHtml = stripMarkdownFences(String(data.contentHtml || "")).trim();
+        const plainBody = (contentMarkdown || cleanText(contentHtml)).trim();
+        const excerpt = cleanText(String(data.excerpt || data.seo?.metaDescription || "")).slice(0, 500);
         if (!title || !slug || !plainBody) {
           return sendJson(res, 400, { success: false, error: "Missing required fields: title, slug, contentMarkdown/contentHtml" });
         }
@@ -296,8 +302,8 @@ const server = http.createServer(async (req, res) => {
         const categorySlug = normalizeCategorySlug(data.categories || data.category);
         const featuredImage = String(data.featuredImage?.url || data.featuredImageUrl || "").trim() || null;
         const tags = Array.isArray(data.tags) ? data.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 20) : [];
-        const metaTitle = String(data.seo?.metaTitle || data.metaTitle || title).trim().slice(0, 180);
-        const metaDescription = String(data.seo?.metaDescription || data.metaDescription || excerpt).trim().slice(0, 320);
+        const metaTitle = cleanText(String(data.seo?.metaTitle || data.metaTitle || title)).slice(0, 180);
+        const metaDescription = cleanText(String(data.seo?.metaDescription || data.metaDescription || excerpt)).slice(0, 320);
         const schemaJsonLd = data.seo?.schemaJsonLd || data.schemaJsonLd ? JSON.stringify(data.seo?.schemaJsonLd || data.schemaJsonLd) : null;
         const publishedUrl = `https://mstudio.minds.io.vn/bai-viet/${slug}`;
 

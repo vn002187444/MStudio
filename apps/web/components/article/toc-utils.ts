@@ -1,3 +1,5 @@
+import { normalizeMarkdownBody } from "@mstudio/ui";
+
 export interface TocHeading {
   level: number;
   text: string;
@@ -19,10 +21,7 @@ export function slugifyHeading(text: string): string {
 
 export function extractHeadings(body: string): TocHeading[] {
   const headings: TocHeading[] = [];
-  const normalized = body
-    .replace(/\\r\\n/g, "\n")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\n");
+  const normalized = normalizeMarkdownBody(body);
 
   for (const line of normalized.split("\n")) {
     const match = /^(#{2,3})\s+(.+)$/.exec(line.trim());

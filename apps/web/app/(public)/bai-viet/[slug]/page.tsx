@@ -5,7 +5,7 @@ import { fetchApi } from "../../../../lib/api";
 import { newsArticleJsonLd, siteOrigin } from "../../../../lib/seo";
 import { ArticleHero } from "../../../../components/article/article-hero";
 import { CATEGORY_FALLBACK_IMAGES, getArticleImageUrl } from "../../../../lib/format";
-import { cleanText, BentoGrid, BentoCard, AmbientGlow } from "@mstudio/ui";
+import { cleanText, normalizeMarkdownBody, BentoGrid, BentoCard, AmbientGlow } from "@mstudio/ui";
 import {
   extractHeadings,
   slugifyHeading,
@@ -151,15 +151,30 @@ async function fetchRelatedArticles(articleId: string, currentCategory?: string)
 
 function cleanMetaDescription(raw?: string): string {
   if (!raw) return "";
-  return raw
+  return cleanText(raw)
     .replace(/\\r\\n/g, " ")
     .replace(/\\n/g, " ")
     .replace(/\r?\n/g, " ")
-    .replace(/#{2,4}\s+/g, "")
+    .replace(/#{1,6}\s+/g, "")
     .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function resolveCanonicalUrl(origin: string, article: PublishedArticle, slug: string): string {
+  const fallback = `${origin}/bai-viet/${article.slug || slug}`;
+  if (!article.canonicalUrl) return fallback;
+  try {
+    const parsed = new URL(article.canonicalUrl, origin);
+    const originUrl = new URL(origin);
+    if (parsed.hostname === originUrl.hostname && parsed.pathname.startsWith("/bai-viet/")) {
+      return `${origin}${parsed.pathname.replace(/\/+$/, "")}`;
+    }
+  } catch {
+    // Ignore malformed canonicalUrl
+  }
+  return fallback;
 }
 
 export async function generateMetadata({
@@ -173,10 +188,11 @@ export async function generateMetadata({
     return { title: "Không tìm thấy | MStudio Channel", robots: { index: false, follow: false } };
   }
 
+  const origin = siteOrigin();
   const cleanedArticleTitle = cleanText(article.title);
   const title = cleanText(article.metaTitle || "") || `${cleanedArticleTitle} | MStudio Channel`;
-  const description = cleanMetaDescription(cleanText(article.metaDescription || article.summary || cleanedArticleTitle)).slice(0, 200);
-  const canonical = article.canonicalUrl || `${siteOrigin()}/bai-viet/${article.slug || slug}`;
+  const description = cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle).slice(0, 200);
+  const canonical = resolveCanonicalUrl(origin, article, slug);
   const imageUrl = article.ogImageUrl || article.heroImageUrl;
 
   return {
@@ -203,17 +219,14 @@ export async function generateMetadata({
   };
 }
 
-function normalizeArticleText(raw?: string): string {
+function normalizeArticleText(raw?: string, articleTitle?: string): string {
   if (!raw) return "";
-  let text = raw
-    .replace(/\\r\\n/g, "\n")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\n")
-    .trim();
+  let text = normalizeMarkdownBody(raw, articleTitle);
+  if (!text) return "";
 
-  text = text.replace(/(?<!\n)\n(#{2,4}\s+[^\n]+)/g, "\n\n$1");
-  text = text.replace(/(#{2,4}\s+[^\n]+)\n(?!\n)/g, "$1\n\n");
-  text = text.replace(/(?<!\n)\n([-*]\s+[^\n]+)/g, "\n\n$1");
+  text = text.replace(/([^\n])\n(#{2,4}\s+[^\n]+)/g, "$1\n\n$2");
+  text = text.replace(/(#{2,4}\s+[^\n]+)\n([^\n])/g, "$1\n\n$2");
+  text = text.replace(/([^\n])\n([-*]\s+[^\n]+)/g, "$1\n\n$2");
   return text;
 }
 
@@ -224,13 +237,14 @@ function formatInlineMarkdown(text: string): string {
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong class='font-bold text-slate-100 [html.light_&]:text-slate-900'>$1</strong>");
   }
   if (out.includes("*")) {
-    out = out.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, "<em class='italic text-slate-300 [html.light_&]:text-slate-700'>$1</em>");
+    out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em class='italic text-slate-300 [html.light_&]:text-slate-700'>$2</em>");
   }
   return out;
 }
 
-function formatSummaryMarkdown(raw: string): string {
-  let text = normalizeArticleText(raw);
+function formatSummaryMarkdown(raw: string, articleTitle?: string): string {
+  let text = normalizeArticleText(raw, articleTitle);
+  text = text.replace(/^####\s+(.+)$/gm, "<div class='text-xs md:text-sm font-bold text-blue-300 [html.light_&]:text-blue-900 mt-3 mb-1'>$1</div>");
   text = text.replace(/^###\s+(.+)$/gm, "<div class='text-sm md:text-base font-bold text-blue-300 [html.light_&]:text-blue-900 mt-4 mb-1.5'>$1</div>");
   text = text.replace(/^##\s+(.+)$/gm, "<div class='text-base md:text-lg font-bold text-blue-200 [html.light_&]:text-blue-950 mt-4 mb-2'>$1</div>");
   text = text.replace(/\n{2,}/g, "<div class='h-3.5'></div>");
@@ -246,13 +260,24 @@ function BodyWithToc({ cleanBody, headings }: { cleanBody: string; headings: Ret
     const trimmed = section.trim();
     if (!trimmed) return null;
 
-    const headingMatch = /^(#{2,3})\s+(.+)$/.exec(trimmed);
+    const headingMatch = /^(#{2,4})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
-      const heading = headings[headingCursor];
-      headingCursor += 1;
-      const headingId = heading?.id || slugifyHeading(headingMatch[2]) || `h-${secIdx}`;
       const level = headingMatch[1].length;
+      const heading = level <= 3 ? headings[headingCursor] : undefined;
+      if (level <= 3) headingCursor += 1;
+      const headingId = heading?.id || slugifyHeading(headingMatch[2]) || `h-${secIdx}`;
 
+      if (level === 4) {
+        return (
+          <h4
+            id={headingId}
+            key={`h4-${secIdx}`}
+            className="text-base md:text-lg font-bold mt-6 mb-2 text-slate-100 [html.light_&]:text-slate-900 tracking-tight scroll-mt-24"
+          >
+            {headingMatch[2].trim()}
+          </h4>
+        );
+      }
       return level === 3 ? (
         <h3
           id={headingId}
@@ -288,6 +313,24 @@ function BodyWithToc({ cleanBody, headings }: { cleanBody: string; headings: Ret
             );
           })}
         </ul>
+      );
+    }
+
+    const isOrderedList = lines.every((line) => /^\d+\.\s+/.test(line.trim()));
+    if (isOrderedList && lines.length > 0) {
+      return (
+        <ol key={`ol-${secIdx}`} className="my-4 pl-5 space-y-2 leading-relaxed text-slate-300 [html.light_&]:text-slate-700 list-decimal">
+          {lines.map((l, lIdx) => {
+            const itemText = l.trim().replace(/^\d+\.\s+/, "");
+            return (
+              <li
+                key={`oli-${secIdx}-${lIdx}`}
+                className="marker:text-cyan-400 [html.light_&]:marker:text-blue-600"
+                dangerouslySetInnerHTML={{ __html: formatInlineMarkdown(itemText) }}
+              />
+            );
+          })}
+        </ol>
       );
     }
 
@@ -339,8 +382,8 @@ function ArticleBody({
   // Deduplication guard: Loại bỏ phần mở đầu trùng lặp với summary (kể cả bọc trong **)
   // để độc giả không bị đọc lặp lại nội dung đã có trong box Tóm tắt cốt lõi phía trên
   if (cleanBody && summary) {
-    const trimmedSummary = summary.trim();
-    const unboldSummary = trimmedSummary.replace(/^\*\*([^*]+)\*\*$/s, "$1").trim();
+    const trimmedSummary = cleanText(summary).trim();
+    const unboldSummary = trimmedSummary.replace(/^\*\*([\s\S]+)\*\*$/, "$1").trim();
 
     if (cleanBody.startsWith(`**${unboldSummary}**`)) {
       cleanBody = cleanBody.slice(`**${unboldSummary}**`.length).trim();
@@ -413,11 +456,15 @@ export default async function ArticlePage({
     redirect(`/bai-viet/${article.slug}`, RedirectType.replace);
   }
 
+  const origin = siteOrigin();
+  const cleanedTitle = cleanText(article.title);
+  const cleanedSummary = article.summary ? normalizeArticleText(article.summary, cleanedTitle) : undefined;
+  const canonicalUrl = resolveCanonicalUrl(origin, article, slug);
   const related = await fetchRelatedArticles(article.id, article.categorySlug);
   const categoryName = (article.categorySlug && CATEGORY_NAMES[article.categorySlug]) || "Tin tức";
   const theme = getCategoryColor(article.categorySlug);
 
-  const cleanBody = normalizeArticleText(article.body || "");
+  const cleanBody = normalizeArticleText(article.body || "", cleanedTitle);
   let blocks: ArticleBlock[] | undefined = undefined;
   if (cleanBody) {
     try {
@@ -479,7 +526,7 @@ export default async function ArticlePage({
 
               {/* Title */}
               <h1 className="text-2xl md:text-4xl lg:text-[40px] font-black leading-tight text-white [html.light_&]:text-slate-900 mb-6 tracking-tight">
-                {cleanText(article.title)}
+                {cleanedTitle}
               </h1>
 
               {/* Hero Media */}
@@ -489,7 +536,7 @@ export default async function ArticlePage({
                 ) : (
                   <ArticleHero
                     imageUrl={getArticleImageUrl(article, 1200)}
-                    alt={article.title}
+                    alt={cleanedTitle}
                     seed={article.slug || article.id}
                     priority={true}
                   />
@@ -497,7 +544,7 @@ export default async function ArticlePage({
               </div>
 
               {/* Fast Executive Summary Box */}
-              {article.summary && (
+              {cleanedSummary && (
                 <section
                   aria-labelledby="article-summary-heading"
                   className="article-summary rounded-2xl border border-blue-500/30 bg-blue-500/10 [html.light_&]:bg-blue-50/80 [html.light_&]:border-blue-200 p-5 my-6 backdrop-blur-md"
@@ -512,13 +559,13 @@ export default async function ArticlePage({
                   </h2>
                   <div 
                     className="text-sm md:text-base text-white [html.light_&]:text-slate-900 leading-relaxed m-0 font-normal whitespace-pre-line prose prose-sm prose-invert [html.light_&]:prose-slate max-w-none"
-                    dangerouslySetInnerHTML={{ __html: formatSummaryMarkdown(article.summary) }} 
+                    dangerouslySetInnerHTML={{ __html: formatSummaryMarkdown(cleanedSummary, cleanedTitle) }} 
                   />
                 </section>
               )}
 
               {/* Body */}
-              <ArticleBody cleanBody={cleanBody} blocks={blocks} headings={headings} summary={article.summary} />
+              <ArticleBody cleanBody={cleanBody} blocks={blocks} headings={headings} summary={cleanedSummary} />
 
               {/* Sources */}
               <div className="mt-8 pt-6 border-t border-white/10 [html.light_&]:border-slate-200">
@@ -551,8 +598,8 @@ export default async function ArticlePage({
 
               {/* Social / Reading Utility Box */}
               <ArticleShareBar
-                title={article.title}
-                url={`${siteOrigin()}/bai-viet/${article.slug || slug}`}
+                title={cleanedTitle}
+                url={canonicalUrl}
               />
 
               {/* Recommendations */}
@@ -572,7 +619,7 @@ export default async function ArticlePage({
                           {item.reason}
                         </span>
                         <h4 className="text-xs font-bold text-white [html.light_&]:text-slate-900 group-hover:text-cyan-200 [html.light_&]:group-hover:text-blue-600 line-clamp-2 leading-snug">
-                          {item.title}
+                          {cleanText(item.title)}
                         </h4>
                       </a>
                     ))}
@@ -590,15 +637,15 @@ export default async function ArticlePage({
           __html: JSON.stringify(
             newsArticleJsonLd(
               {
-                title: article.title,
-                summary: cleanMetaDescription(article.summary || article.title).slice(0, 200),
+                title: cleanedTitle,
+                summary: cleanMetaDescription(article.metaDescription || article.summary || cleanedTitle).slice(0, 200),
                 publishedAt: article.createdAt || article.updatedAt || new Date().toISOString(),
                 modifiedAt: article.updatedAt || article.createdAt || new Date().toISOString(),
                 author: article.sources?.[0]?.name || "Ban Biên Tập MStudio",
                 slug: article.slug || slug,
                 mainImage: article.heroImageUrl || article.sources?.[0]?.originUrl,
               },
-              siteOrigin()
+              origin
             )
           ).replace(/</g, "\\u003c"),
         }}

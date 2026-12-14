@@ -3,8 +3,10 @@ import { fetchApi } from "../../../lib/api";
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const limit = url.searchParams.get("limit") || "12";
-  const cursorCreatedAt = url.searchParams.get("cursorCreatedAt");
-  const cursorId = url.searchParams.get("cursorId");
+  const cursorCreatedAt =
+    url.searchParams.get("cursor_created_at") || url.searchParams.get("cursorCreatedAt");
+  const cursorId =
+    url.searchParams.get("cursor_id") || url.searchParams.get("cursorId");
   const category = url.searchParams.get("category");
 
   let upstreamQuery = `/articles?limit=${limit}`;
@@ -12,7 +14,7 @@ export async function GET(request: Request) {
     upstreamQuery += `&category=${encodeURIComponent(category)}`;
   }
   if (cursorCreatedAt && cursorId) {
-    upstreamQuery += `&cursorCreatedAt=${encodeURIComponent(cursorCreatedAt)}&cursorId=${encodeURIComponent(cursorId)}`;
+    upstreamQuery += `&cursor_created_at=${encodeURIComponent(cursorCreatedAt)}&cursor_id=${encodeURIComponent(cursorId)}`;
   }
 
   try {

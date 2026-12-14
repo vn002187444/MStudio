@@ -3,6 +3,7 @@ import type {
   LlmsCategoryEntry,
   LlmsTxtOptions,
 } from "@mstudio/contracts";
+import { cleanSeoText } from "./sanitize.ts";
 
 const DEFAULT_TITLE = "MStudio Channel";
 const DEFAULT_DESCRIPTION =
@@ -13,7 +14,7 @@ function cleanOrigin(origin: string): string {
 }
 
 function cleanMarkdownLine(text: string): string {
-  return text.replace(/[\r\n]+/g, " ").trim();
+  return cleanSeoText(text);
 }
 
 /**

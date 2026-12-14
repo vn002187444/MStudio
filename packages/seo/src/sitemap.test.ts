@@ -86,3 +86,17 @@ test("buildSitemapEvent builds event payload", async () => {
   );
   assert.ok(Date.parse(defaultLastmod.lastmod) > 0);
 });
+
+test("buildNewsSitemap strips markdown fences and unicode escapes in titles", async () => {
+  const xml = buildNewsSitemap([
+    {
+      loc: "https://mstudio.minds.io.vn/bai-viet/test",
+      title: "```markdown\nGi\\u00e1 smartphone 2027\n```",
+      publicationDate: "2026-12-11T00:00:00Z",
+      publicationName: "MStudio Channel",
+      language: "vi",
+    },
+  ]);
+  assert.match(xml, /<news:title>Giá smartphone 2027<\/news:title>/);
+  assert.ok(!xml.includes("```"));
+});

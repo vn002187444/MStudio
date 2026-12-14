@@ -71,3 +71,19 @@ test("articleStructuredData omits optional fields when absent", async () => {
   assert.equal(data.image, undefined);
   assert.equal(data.dateModified, data.datePublished);
 });
+
+test("articleStructuredData strips markdown fences and unicode escapes", async () => {
+  const data = articleStructuredData({
+    headline: "```markdown\nGi\\u00e1 smartphone 2027\n```",
+    description: "```markdown\nT\\u00f3m t\\u1eaft chi ti\\u1ebft\n```",
+    canonicalUrl: "https://mstudio.minds.io.vn/bai-viet/gia-smartphone-co-the-tang-30-nam-2027",
+    publishedAt: "2026-12-04T06:02:46.945Z",
+    publisherName: "MStudio Channel",
+  });
+  assert.equal(data.headline, "Giá smartphone 2027");
+  assert.equal(data.description, "Tóm tắt chi tiết");
+  assert.equal(
+    data.mainEntityOfPage["@id"],
+    "https://mstudio.minds.io.vn/bai-viet/gia-smartphone-co-the-tang-30-nam-2027",
+  );
+});

@@ -4,6 +4,7 @@ import type {
   SitemapEvent,
   SitemapEventKind,
 } from "@mstudio/contracts";
+import { cleanSeoText } from "./sanitize.ts";
 
 function escapeXml(value: string): string {
   return value
@@ -46,7 +47,7 @@ export function buildNewsSitemap(entries: NewsSitemapEntry[]): string {
         <news:language>${escapeXml(entry.language ?? "en")}</news:language>
       </news:publication>
       <news:publication_date>${escapeXml(entry.publicationDate)}</news:publication_date>
-      <news:title>${escapeXml(entry.title)}</news:title>
+      <news:title>${escapeXml(cleanSeoText(entry.title))}</news:title>
     </news:news>
   </url>`,
   );

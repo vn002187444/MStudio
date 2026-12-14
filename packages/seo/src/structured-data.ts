@@ -1,5 +1,6 @@
 import type { ArticleJsonLd, ArticleSeoInput } from "@mstudio/contracts";
 import { canonicalizeUrl } from "./canonical.ts";
+import { cleanSeoText } from "./sanitize.ts";
 
 export function articleStructuredData(
   input: ArticleSeoInput,
@@ -8,15 +9,15 @@ export function articleStructuredData(
   const data: ArticleJsonLd = {
     "@context": "https://schema.org",
     "@type": "NewsArticle",
-    headline: input.headline,
-    description: input.description,
+    headline: cleanSeoText(input.headline),
+    description: cleanSeoText(input.description),
     datePublished: input.publishedAt,
     dateModified: input.modifiedAt ?? input.publishedAt,
     mainEntityOfPage: { "@type": "WebPage", "@id": canonicalUrl },
-    publisher: { "@type": "Organization", name: input.publisherName },
+    publisher: { "@type": "Organization", name: cleanSeoText(input.publisherName) },
   };
   if (input.author !== undefined) {
-    data.author = { "@type": "Person", name: input.author };
+    data.author = { "@type": "Person", name: cleanSeoText(input.author) };
   }
   if (input.publisherLogoUrl !== undefined) {
     data.publisher.logo = {

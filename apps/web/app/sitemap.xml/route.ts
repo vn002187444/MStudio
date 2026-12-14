@@ -3,9 +3,9 @@ import { buildSitemap, siteOrigin } from "../../lib/seo";
 import type { SitemapEntry } from "../../lib/seo";
 
 /**
- * /sitemap.xml (PLAN machine endpoints) — routes công khai + bài
- * published gần nhất từ GET /articles. Free-tier: giới hạn 100 bài
- * mới nhất (hợp lệ API validation max=100) qua fetchApi chịu lỗi kép.
+ * /sitemap.xml — routes công khai + toàn bộ bài published từ API.
+ * Ưu tiên GET /articles/sitemap?limit=50000 (1 request nhẹ, không body),
+ * tự động fallback phân trang cursor /articles?limit=100 nếu upstream cũ.
  */
 const STATIC_PATHS: Array<{ loc: string; changefreq: SitemapEntry["changefreq"]; priority: number }> = [
   { loc: "/", changefreq: "hourly", priority: 1.0 },
@@ -30,34 +30,85 @@ const STATIC_PATHS: Array<{ loc: string; changefreq: SitemapEntry["changefreq"];
   { loc: "/dieu-khoan-su-dung", changefreq: "monthly", priority: 0.5 },
 ];
 
-interface PublishedArticle {
+interface SitemapArticleRow {
   id: string;
-  slug?: string;
-  updatedAt: string;
+  slug?: string | null;
+  canonicalUrl?: string | null;
+  updatedAt?: string | null;
+}
+
+interface PagedArticlesResponse {
+  rows?: SitemapArticleRow[];
+  nextCursor?: { createdAt: string; id: string };
+}
+
+function resolveCanonicalArticleLoc(origin: string, article: SitemapArticleRow): string {
+  const slugOrId = (article.slug || article.id || "").trim();
+  if (article.canonicalUrl && article.canonicalUrl.startsWith(`${origin}/bai-viet/`)) {
+    return article.canonicalUrl.replace(/\/+$/, "");
+  }
+  return `${origin}/bai-viet/${slugOrId}`;
 }
 
 export async function GET() {
   const origin = siteOrigin();
-  const entries: SitemapEntry[] = STATIC_PATHS.map((item) => ({
-    loc: `${origin}${item.loc}`,
-    changefreq: item.changefreq,
-    priority: item.priority,
-  }));
+  const entries: SitemapEntry[] = [];
+  const seenLocs = new Set<string>();
+
+  const pushEntry = (entry: SitemapEntry) => {
+    if (seenLocs.has(entry.loc)) return;
+    seenLocs.add(entry.loc);
+    entries.push(entry);
+  };
+
+  for (const item of STATIC_PATHS) {
+    pushEntry({
+      loc: `${origin}${item.loc}`,
+      changefreq: item.changefreq,
+      priority: item.priority,
+    });
+  }
 
   try {
-    const response = await fetchApi("/articles?limit=100", {
+    let articleRows: SitemapArticleRow[] = [];
+
+    // 1. Lightweight dedicated sitemap endpoint (all published articles in 1 request)
+    const sitemapRes = await fetchApi("/articles/sitemap?limit=50000", {
       next: { revalidate: 300 },
     });
-    if (response.ok) {
-      const payload = (await response.json()) as { rows?: PublishedArticle[] };
-      for (const article of payload.rows ?? []) {
-        entries.push({
-          loc: `${origin}/bai-viet/${article.slug || article.id}`,
-          lastmod: article.updatedAt,
-          changefreq: "weekly",
-          priority: 0.7,
-        });
+    if (sitemapRes.ok) {
+      const payload = (await sitemapRes.json()) as PagedArticlesResponse;
+      if (Array.isArray(payload.rows) && payload.rows.length > 0) {
+        articleRows = payload.rows;
       }
+    }
+
+    // 2. Fallback: paginate /articles?limit=100&fields=summary if /articles/sitemap returned empty
+    if (articleRows.length === 0) {
+      let cursor: { createdAt: string; id: string } | undefined;
+      for (let page = 0; page < 40; page++) {
+        const query = cursor
+          ? `/articles?limit=100&fields=summary&cursor_created_at=${encodeURIComponent(cursor.createdAt)}&cursor_id=${encodeURIComponent(cursor.id)}`
+          : "/articles?limit=100&fields=summary";
+        const res = await fetchApi(query, { next: { revalidate: 300 } });
+        if (!res.ok) break;
+        const payload = (await res.json()) as PagedArticlesResponse;
+        const rows = payload.rows ?? [];
+        if (rows.length === 0) break;
+        articleRows.push(...rows);
+        if (!payload.nextCursor) break;
+        cursor = payload.nextCursor;
+      }
+    }
+
+    for (const article of articleRows) {
+      if (!article.id && !article.slug) continue;
+      pushEntry({
+        loc: resolveCanonicalArticleLoc(origin, article),
+        lastmod: article.updatedAt || undefined,
+        changefreq: "weekly",
+        priority: 0.7,
+      });
     }
   } catch {
     // API down: sitemap vẫn serve routes tĩnh (không 500).

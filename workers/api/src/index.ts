@@ -649,6 +649,31 @@ app.get("/articles", async (c) => {
   return c.json({ rows: [] });
 });
 
+app.get("/articles/sitemap", async (c) => {
+  const url = new URL(c.req.url);
+  const rawLimit = Number(url.searchParams.get("limit") || "50000");
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(50000, Math.floor(rawLimit)))
+    : 50000;
+  return withEdgeCache(c, 60, 300, async () => {
+    const res = await c.env.DB.prepare(
+      `SELECT id, slug, canonical_url AS canonicalUrl, updated_at AS updatedAt
+       FROM articles
+       WHERE status IN ('published', 'updated', 'corrected')
+       ORDER BY updated_at DESC, id DESC
+       LIMIT ?`,
+    )
+      .bind(limit)
+      .all<{
+        id: string;
+        slug: string | null;
+        canonicalUrl: string | null;
+        updatedAt: string;
+      }>();
+    return c.json({ rows: res.results ?? [] });
+  });
+});
+
 // CMS dashboard: đếm bài theo status. Editor+ — cùng pattern với
 // GET /articles?status= (số liệu queue nội bộ, chưa publish).
 // Đăng ký trước /articles/:id để "counts" không bị nuốt thành id.

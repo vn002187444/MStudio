@@ -1,3 +1,5 @@
+import { cleanText } from "@mstudio/ui";
+
 export interface NewsArticleJsonLd {
   "@context": "https://schema.org";
   "@type": "NewsArticle";
@@ -38,11 +40,14 @@ export function newsArticleJsonLd(
   },
   siteOrigin: string
 ): NewsArticleJsonLd {
-  const canonicalUrl = `${siteOrigin}/bai-viet/${article.slug || ""}`;
+  const origin = siteOrigin.replace(/\/+$/, "");
+  const canonicalUrl = `${origin}/bai-viet/${article.slug || ""}`;
+  const cleanedTitle = cleanText(article.title) || article.title;
+  const cleanedSummary = article.summary ? cleanText(article.summary) : undefined;
   const result: NewsArticleJsonLd = {
     "@context": "https://schema.org",
     "@type": "NewsArticle",
-    headline: article.title,
+    headline: cleanedTitle,
     inLanguage: "vi",
     mainEntityOfPage: {
       "@type": "WebPage",
@@ -51,16 +56,16 @@ export function newsArticleJsonLd(
     publisher: {
       "@type": "Organization",
       name: "MStudio Channel",
-      url: siteOrigin,
+      url: origin,
       logo: {
         "@type": "ImageObject",
-        url: `${siteOrigin}/favicon.svg`,
+        url: `${origin}/favicon.svg`,
       },
     },
   };
 
-  if (article.summary) {
-    result.description = article.summary;
+  if (cleanedSummary) {
+    result.description = cleanedSummary;
   }
 
   if (article.publishedAt) {
@@ -74,7 +79,7 @@ export function newsArticleJsonLd(
   if (article.author) {
     result.author = {
       "@type": "Organization",
-      name: article.author,
+      name: cleanText(article.author) || article.author,
     };
   }
 

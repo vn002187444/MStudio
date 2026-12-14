@@ -1,4 +1,5 @@
-import { apiBaseUrl } from "../../lib/api";
+import { cleanText } from "@mstudio/ui";
+import { fetchApi } from "../../lib/api";
 import { siteOrigin } from "../../lib/seo";
 
 /**
@@ -7,6 +8,7 @@ import { siteOrigin } from "../../lib/seo";
  */
 interface PublishedArticle {
   id: string;
+  slug?: string;
   title: string;
   summary?: string;
   updatedAt: string;
@@ -26,16 +28,17 @@ export async function GET() {
   const items: string[] = [];
 
   try {
-    const response = await fetch(`${apiBaseUrl()}/articles?limit=20`, {
+    const response = await fetchApi("/articles?limit=20&fields=summary", {
       next: { revalidate: 300 },
     });
     if (response.ok) {
       const payload = (await response.json()) as { rows?: PublishedArticle[] };
       for (const article of payload.rows ?? []) {
-        const link = `${origin}/bai-viet/${article.id}`;
-        const description = article.summary ?? article.title;
+        const link = `${origin}/bai-viet/${article.slug || article.id}`;
+        const title = cleanText(article.title) || article.title;
+        const description = cleanText(article.summary ?? article.title) || title;
         items.push(`    <item>
-      <title>${escapeXml(article.title)}</title>
+      <title>${escapeXml(title)}</title>
       <link>${escapeXml(link)}</link>
       <guid isPermaLink="true">${escapeXml(link)}</guid>
       <description>${escapeXml(description)}</description>

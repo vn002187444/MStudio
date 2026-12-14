@@ -9,7 +9,7 @@ import {
   type PublishedArticle,
 } from "../../../lib/content/articles";
 import { FollowTopicButton, HideTopicButton } from "../../../components/discovery/follow-controls";
-import { BentoGrid, BentoCard, AmbientGlow } from "@mstudio/ui";
+import { BentoGrid, BentoCard, AmbientGlow, cleanText } from "@mstudio/ui";
 
 export const metadata: Metadata = {
   title: "Dành cho bạn | MStudio Channel",
@@ -243,12 +243,12 @@ export default async function ForYouPage() {
                           <div className="flex-1 min-w-0">
                             <h3 className="m-0 text-base md:text-lg font-bold leading-snug text-white group-hover:text-cyan-300 transition-colors">
                               <a href={articleUrl} className="text-white group-hover:text-cyan-300 outline-none">
-                                {article.title}
+                                {cleanText(article.title)}
                               </a>
                             </h3>
                             {article.summary ? (
                               <p className="mt-2 text-xs md:text-sm text-slate-300 line-clamp-2 leading-relaxed font-normal">
-                                {article.summary}
+                                {cleanText(article.summary)}
                               </p>
                             ) : null}
                           </div>
