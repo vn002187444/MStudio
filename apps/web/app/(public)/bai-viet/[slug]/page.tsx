@@ -231,13 +231,27 @@ function normalizeArticleText(raw?: string, articleTitle?: string): string {
 }
 
 function formatInlineMarkdown(text: string): string {
-  if (!text.includes("[") && !text.includes("*")) return text;
-  let out = text.includes("[") ? renderMarkdownLinks(text) : text;
+  if (!text.includes("[") && !text.includes("*") && !text.includes("`")) return text;
+  const codeTokens: string[] = [];
+  let out = text.includes("`")
+    ? text.replace(/`([^`\n]+)`/g, (_m, code) => {
+        const idx = codeTokens.length;
+        const safeCode = code.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        codeTokens.push(
+          `<code class="px-1.5 py-0.5 rounded bg-slate-800/80 [html.light_&]:bg-slate-200 text-cyan-300 [html.light_&]:text-cyan-800 font-mono text-[0.9em] border border-white/10 [html.light_&]:border-slate-300">${safeCode}</code>`
+        );
+        return `\uE000CODE_${idx}\uE001`;
+      })
+    : text;
+  if (out.includes("[")) out = renderMarkdownLinks(out);
   if (out.includes("**")) {
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong class='font-bold text-slate-100 [html.light_&]:text-slate-900'>$1</strong>");
   }
   if (out.includes("*")) {
     out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1<em class='italic text-slate-300 [html.light_&]:text-slate-700'>$2</em>");
+  }
+  if (codeTokens.length) {
+    out = out.replace(/\uE000CODE_(\d+)\uE001/g, (_m, idx) => codeTokens[Number(idx)] ?? "");
   }
   return out;
 }
