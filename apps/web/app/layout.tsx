@@ -33,6 +33,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         />
         {/* Brand Identity: Dynamic SVG Favicon & PWA Manifest */}
         <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <script async src="https://www.googletagmanager.com/gtag/js?id=G-7E3NRR7PR3" />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-7E3NRR7PR3');`,
+          }}
+        />
         <link rel="apple-touch-icon" href="/favicon.svg" />
         <link rel="manifest" href="/site.webmanifest" />
         <meta name="theme-color" content="#07080B" />
