@@ -79,13 +79,25 @@ test("countModelUsage counts agent runs within the rolling window", async () => 
   }
 });
 
-test("GET /internal/model-usage serves the rolling agent-run count", async () => {
+test("GET /internal/model-usage requires Bearer token and serves the rolling agent-run count", async () => {
   const { db, close } = await openMigratedTestDb();
   try {
     await seedAgentRun(db, "r-1", new Date().toISOString());
-    const response = await worker.fetch(
+    const envWithToken = {
+      ...testEnv(db),
+      INTERNAL_ANALYTICS_TOKEN: "test-analytics-token",
+    } as unknown as Env;
+    const unauth = await worker.fetch(
       new Request("https://analytics.example.com/internal/model-usage"),
-      testEnv(db),
+      envWithToken,
+      { waitUntil: () => {} } as unknown as ExecutionContext,
+    );
+    assert.equal(unauth.status, 401);
+    const response = await worker.fetch(
+      new Request("https://analytics.example.com/internal/model-usage", {
+        headers: { Authorization: "Bearer test-analytics-token" },
+      }),
+      envWithToken,
       { waitUntil: () => {} } as unknown as ExecutionContext,
     );
     assert.equal(response.status, 200);
