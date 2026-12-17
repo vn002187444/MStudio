@@ -264,10 +264,7 @@ test("reader GET endpoints stay public without a token", async () => {
   try {
     for (const path of [
       "/healthz",
-      "/raw-items",
       "/recommendations",
-      "/sources",
-      "/sources/missing",
       "/articles/missing",
     ]) {
       const response = await worker.fetch(
@@ -277,6 +274,18 @@ test("reader GET endpoints stay public without a token", async () => {
       );
       assert.notEqual(response.status, 401, path);
       assert.notEqual(response.status, 403, path);
+    }
+    for (const path of [
+      "/raw-items",
+      "/sources",
+      "/sources/missing",
+    ]) {
+      const response = await worker.fetch(
+        request(path),
+        env,
+        context() as unknown as ExecutionContext,
+      );
+      assert.equal(response.status, 401, path);
     }
   } finally {
     close();

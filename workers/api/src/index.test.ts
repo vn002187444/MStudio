@@ -176,7 +176,7 @@ test("GET /sources paginates with keyset cursor", async () => {
       assert.equal(response.status, 201);
     }
     const page1 = await worker.fetch(
-      request("/sources?limit=2"),
+      request("/sources?limit=2", undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -193,7 +193,7 @@ test("GET /sources paginates with keyset cursor", async () => {
       cursor_id: cursor.id,
     });
     const page2 = await worker.fetch(
-      request(`/sources?${params}`),
+      request(`/sources?${params}`, undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -643,11 +643,11 @@ test("wrong method on /categories returns 405", async () => {
 });
 
 test("GET /raw-items returns incoming items by default", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, close, adminToken } = await setup();
   try {
     await seedRawItem(db, "item-1");
     const response = await worker.fetch(
-      request("/raw-items"),
+      request("/raw-items", undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -666,12 +666,12 @@ test("GET /raw-items returns incoming items by default", async () => {
 });
 
 test("GET /raw-items filters by status", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, close, adminToken } = await setup();
   try {
     await seedRawItem(db, "item-1");
     await seedRawItem(db, "item-2", "normalized");
     const incoming = await worker.fetch(
-      request("/raw-items?status=incoming"),
+      request("/raw-items?status=incoming", undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -682,7 +682,7 @@ test("GET /raw-items filters by status", async () => {
     assert.equal(incomingPage.rows[0].id, "item-1");
 
     const normalized = await worker.fetch(
-      request("/raw-items?status=normalized"),
+      request("/raw-items?status=normalized", undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -698,10 +698,10 @@ test("GET /raw-items filters by status", async () => {
 });
 
 test("GET /raw-items rejects invalid status", async () => {
-  const { env, close } = await setup();
+  const { env, close, adminToken } = await setup();
   try {
     const response = await worker.fetch(
-      request("/raw-items?status=bogus"),
+      request("/raw-items?status=bogus", undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -715,13 +715,13 @@ test("GET /raw-items rejects invalid status", async () => {
 });
 
 test("GET /raw-items paginates with keyset cursor", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, close, adminToken } = await setup();
   try {
     await seedRawItem(db, "item-1");
     await seedRawItem(db, "item-2");
     await seedRawItem(db, "item-3");
     const page1 = await worker.fetch(
-      request("/raw-items?limit=2"),
+      request("/raw-items?limit=2", undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
@@ -738,7 +738,7 @@ test("GET /raw-items paginates with keyset cursor", async () => {
       cursor_id: cursor.id,
     });
     const page2 = await worker.fetch(
-      request(`/raw-items?${params}`),
+      request(`/raw-items?${params}`, undefined, adminToken),
       env,
       context() as unknown as ExecutionContext,
     );
