@@ -4,6 +4,7 @@ import type { D1Database } from "@cloudflare/workers-types";
 import {
   addRevision,
   createArticle,
+  createSession,
   createStory,
   getArticle,
 } from "@mstudio/db";
@@ -16,26 +17,45 @@ const LATER = "2026-01-01T00:00:01.000Z";
 async function setup(): Promise<{
   env: Env;
   db: D1Database;
+  token: string;
   close(): void;
 }> {
   const { db, close } = await openMigratedTestDb();
+  const { token } = await createSession(db, {
+    userId: "user-1",
+    role: "admin",
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  });
   const env = {
     DB: db,
     ENVIRONMENT: "test",
     LOG_LEVEL: "error",
     SITE_URL: "https://news.example.com",
   } as unknown as Env;
-  return { env, db, close };
+  return { env, db, token, close };
 }
 
-function request(path: string, init?: RequestInit): Request {
-  return new Request(`https://publish.example.com${path}`, init);
+function request(path: string, init?: RequestInit, token?: string): Request {
+  const headers = new Headers(init?.headers);
+  if (token) {
+    headers.set("authorization", `Bearer ${token}`);
+  }
+  return new Request(`https://publish.example.com${path}`, {
+    ...init,
+    headers,
+  });
 }
 
-function jsonInit(body: unknown): RequestInit {
+function jsonInit(body: unknown, token?: string): RequestInit {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+  };
+  if (token) {
+    headers.authorization = `Bearer ${token}`;
+  }
   return {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify(body),
   };
 }
@@ -76,8 +96,22 @@ test("GET /healthz reports ok", async () => {
   }
 });
 
+test("GET /articles/:id rejects unauthenticated requests with 401", async () => {
+  const { env, close } = await setup();
+  try {
+    const response = await worker.fetch(
+      request("/articles/any"),
+      env,
+      { waitUntil: () => {} } as unknown as ExecutionContext,
+    );
+    assert.equal(response.status, 401);
+  } finally {
+    close();
+  }
+});
+
 test("publish is idempotent over HTTP", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, token, close } = await setup();
   try {
     const { articleId, revisionId } = await seedScheduledArticle(db);
     const ctx = {
@@ -85,7 +119,7 @@ test("publish is idempotent over HTTP", async () => {
     } as unknown as ExecutionContext;
 
     const first = await worker.fetch(
-      request(`/articles/${articleId}/publish`, jsonInit({ revisionId })),
+      request(`/articles/${articleId}/publish`, jsonInit({ revisionId }, token)),
       env,
       ctx,
     );
@@ -110,7 +144,7 @@ test("publish is idempotent over HTTP", async () => {
     assert.ok(firstBody.sitemapEvent?.lastmod);
 
     const second = await worker.fetch(
-      request(`/articles/${articleId}/publish`, jsonInit({ revisionId })),
+      request(`/articles/${articleId}/publish`, jsonInit({ revisionId }, token)),
       env,
       ctx,
     );
@@ -129,7 +163,7 @@ test("publish is idempotent over HTTP", async () => {
 });
 
 test("publish from draft is rejected by the review gate", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, token, close } = await setup();
   try {
     await createStory(db, { id: "story-1", title: "Story", now: NOW });
     const article = await createArticle(db, {
@@ -146,7 +180,7 @@ test("publish from draft is rejected by the review gate", async () => {
       now: NOW,
     });
     const response = await worker.fetch(
-      request(`/articles/${article.id}/publish`, jsonInit({ revisionId: revision.id })),
+      request(`/articles/${article.id}/publish`, jsonInit({ revisionId: revision.id }, token)),
       env,
       { waitUntil: () => {} } as unknown as ExecutionContext,
     );
@@ -161,7 +195,7 @@ test("publish from draft is rejected by the review gate", async () => {
 });
 
 test("invalid transition returns 409 with allowed targets", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, token, close } = await setup();
   try {
     await createStory(db, { id: "story-1", title: "Story", now: NOW });
     const article = await createArticle(db, {
@@ -173,7 +207,7 @@ test("invalid transition returns 409 with allowed targets", async () => {
     const response = await worker.fetch(
       request(
         `/articles/${article.id}/transitions`,
-        jsonInit({ to: "published" }),
+        jsonInit({ to: "published" }, token),
       ),
       env,
       { waitUntil: () => {} } as unknown as ExecutionContext,
@@ -190,7 +224,7 @@ test("invalid transition returns 409 with allowed targets", async () => {
 });
 
 test("valid transition advances status over HTTP", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, token, close } = await setup();
   try {
     await createStory(db, { id: "story-1", title: "Story", now: NOW });
     const article = await createArticle(db, {
@@ -205,7 +239,7 @@ test("valid transition advances status over HTTP", async () => {
     const response = await worker.fetch(
       request(
         `/articles/${article.id}/transitions`,
-        jsonInit({ to: "ai_qa" }),
+        jsonInit({ to: "ai_qa" }, token),
       ),
       env,
       ctx,
@@ -219,7 +253,7 @@ test("valid transition advances status over HTTP", async () => {
 });
 
 test("transition rejects non-status value", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, token, close } = await setup();
   try {
     await createStory(db, { id: "story-1", title: "Story", now: NOW });
     const article = await createArticle(db, {
@@ -231,7 +265,7 @@ test("transition rejects non-status value", async () => {
     const response = await worker.fetch(
       request(
         `/articles/${article.id}/transitions`,
-        jsonInit({ to: "bogus" }),
+        jsonInit({ to: "bogus" }, token),
       ),
       env,
       { waitUntil: () => {} } as unknown as ExecutionContext,
@@ -245,11 +279,11 @@ test("transition rejects non-status value", async () => {
 });
 
 test("GET /articles/:id returns article and revision history", async () => {
-  const { env, db, close } = await setup();
+  const { env, db, token, close } = await setup();
   try {
     const { articleId } = await seedScheduledArticle(db);
     const response = await worker.fetch(
-      request(`/articles/${articleId}`),
+      request(`/articles/${articleId}`, undefined, token),
       env,
       { waitUntil: () => {} } as unknown as ExecutionContext,
     );
@@ -267,10 +301,10 @@ test("GET /articles/:id returns article and revision history", async () => {
 });
 
 test("GET /articles/:id returns 404 when missing", async () => {
-  const { env, close } = await setup();
+  const { env, token, close } = await setup();
   try {
     const response = await worker.fetch(
-      request("/articles/missing"),
+      request("/articles/missing", undefined, token),
       env,
       { waitUntil: () => {} } as unknown as ExecutionContext,
     );
