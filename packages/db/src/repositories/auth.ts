@@ -27,6 +27,7 @@ interface SessionRowRaw {
 export interface SessionIdentity {
   userId: string;
   role: Role;
+  email?: string | null;
 }
 
 export interface AuditLogRecord {
@@ -111,12 +112,13 @@ export async function verifySession(
   const tokenHash = await hashToken(token);
   const row = await db
     .prepare(
-      `SELECT user_id AS userId, role AS role
-       FROM sessions
-       WHERE token_hash = ? AND expires_at > ?`,
+      `SELECT s.user_id AS userId, s.role AS role, u.email AS email
+       FROM sessions s
+       LEFT JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ? AND s.expires_at > ?`,
     )
     .bind(tokenHash, now)
-    .first<{ userId: string; role: Role }>();
+    .first<{ userId: string; role: Role; email: string | null }>();
   return row ?? undefined;
 }
 
