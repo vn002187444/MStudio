@@ -120,6 +120,20 @@ export async function verifySession(
   return row ?? undefined;
 }
 
+export async function verifyBearer(
+  authorization: string | null,
+  db: D1Database,
+): Promise<SessionIdentity | undefined> {
+  if (!authorization) {
+    return undefined;
+  }
+  const [scheme, token, ...rest] = authorization.split(" ");
+  if (scheme !== "Bearer" || !token || rest.length > 0) {
+    return undefined;
+  }
+  return verifySession(db, token);
+}
+
 export async function recordAudit(
   db: D1Database,
   input: RecordAuditInput,
