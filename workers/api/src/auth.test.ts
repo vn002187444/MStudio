@@ -265,6 +265,7 @@ test("reader GET endpoints stay public without a token", async () => {
     for (const path of [
       "/healthz",
       "/recommendations",
+      "/sources/missing",
       "/articles/missing",
     ]) {
       const response = await worker.fetch(
@@ -278,7 +279,6 @@ test("reader GET endpoints stay public without a token", async () => {
     for (const path of [
       "/raw-items",
       "/sources",
-      "/sources/missing",
     ]) {
       const response = await worker.fetch(
         request(path),
