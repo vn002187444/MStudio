@@ -119,7 +119,12 @@ export async function verifySession(
     )
     .bind(tokenHash, now)
     .first<{ userId: string; role: Role; email: string | null }>();
-  return row ?? undefined;
+  if (!row) {
+    return undefined;
+  }
+  return row.email
+    ? { userId: row.userId, role: row.role, email: row.email }
+    : { userId: row.userId, role: row.role };
 }
 
 export async function verifyBearer(
