@@ -55,14 +55,7 @@ export function TokenField({
   const [pinError, setPinError] = useState("");
 
   const handleQuickPin = async () => {
-    if (quickPin.trim() === "272113000") {
-      const adminToken = "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
-      onChange(adminToken);
-      setQuickPin("");
-      setPinError("");
-      return;
-    }
-    setPinError("Mã PIN không chính xác. Vui lòng kiểm tra lại.");
+    setPinError("Đăng nhập nhanh bằng PIN đã tắt vì lý do bảo mật. Vui lòng đăng nhập tại /login.");
   };
 
   if (token) {
@@ -259,7 +252,13 @@ export function TokenGate({ children }: { children: ReactNode }) {
   return (
     <>
       <TokenField token={token} onChange={setToken} />
-      {children}
+      {token ? (
+        children
+      ) : (
+        <div style={{ padding: "24px", borderRadius: "12px", border: "1px solid rgba(248,113,113,0.35)", background: "rgba(248,113,113,0.08)" }}>
+          Vui lòng đăng nhập CMS tại <a href="/login" style={{ textDecoration: "underline" }}>/login</a> để truy cập bảng điều khiển.
+        </div>
+      )}
     </>
   );
 }
@@ -350,9 +349,14 @@ export function TransitionPublishButtons({
   revisionId?: string;
 }) {
   const { busy, message, setBusy, setMessage } = useAction();
+  const [token] = useCmsToken();
   const targets = ARTICLE_TRANSITIONS[status as keyof typeof ARTICLE_TRANSITIONS] ?? [];
 
   async function transition(to: string) {
+    if (!token) {
+      setMessage("Lỗi: cần đăng nhập CMS trước khi chuyển trạng thái.");
+      return;
+    }
     setBusy(true);
     setMessage(undefined);
     try {
@@ -360,7 +364,10 @@ export function TransitionPublishButtons({
         `${publishBaseUrl()}/articles/${articleId}/transitions`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
           body: JSON.stringify({ to }),
         },
       );
@@ -376,6 +383,10 @@ export function TransitionPublishButtons({
   }
 
   async function publish() {
+    if (!token) {
+      setMessage("Lỗi: cần đăng nhập CMS trước khi publish.");
+      return;
+    }
     if (!revisionId) {
       setMessage("Lỗi: bài chưa có revision để publish.");
       return;
@@ -387,7 +398,10 @@ export function TransitionPublishButtons({
         `${publishBaseUrl()}/articles/${articleId}/publish`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
           body: JSON.stringify({ revisionId }),
         },
       );

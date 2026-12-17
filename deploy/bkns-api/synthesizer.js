@@ -58,11 +58,38 @@ CHỈ TRẢ VỀ DUY NHẤT 1 ĐỐI TƯỢNG JSON HỢP LỆ (không kèm markd
 /**
  * Call Gemini API if GEMINI_API_KEY is available
  */
-async function callGemini(apiKey, prompt) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`;
-  const res = await fetch(url, {
+async function callOllama(ollamaUrl, model, prompt) {
+  const baseUrl = ollamaUrl.replace(/\/+$/, "");
+  const res = await fetch(`${baseUrl}/api/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal: AbortSignal.timeout(45000),
+    body: JSON.stringify({
+      model: model || "qwen2.5:3b",
+      prompt: `${SYSTEM_PROMPT}\n\n${prompt}`,
+      stream: false,
+      format: "json",
+      options: { temperature: 0.3 }
+    })
+  });
+  if (!res.ok) {
+    throw new Error(`Ollama HTTP ${res.status}: ${await res.text()}`);
+  }
+  const data = await res.json();
+  const rawText = data.response;
+  if (!rawText) throw new Error("Empty response from Ollama");
+  const cleanJson = rawText.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  return JSON.parse(cleanJson);
+}
+
+async function callGemini(apiKey, prompt) {
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey
+    },
     signal: AbortSignal.timeout(15000),
     body: JSON.stringify({
       contents: [
@@ -200,11 +227,7 @@ export async function synthesizeArticle(rawItem) {
     .filter(Boolean)
     .join("\n\n");
 
-  // 1. Try Gemini API if key is configured
-  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (apiKey) {
-    try {
-      const inputPrompt = `DỮ LIỆU ĐẦU VÀO CẦN BIÊN TẬP:
+  const inputPrompt = `DỮ LIỆU ĐẦU VÀO CẦN BIÊN TẬP:
 - Tiêu đề gốc: ${rawTitle}
 - Nguồn tin gốc: ${sourceName} (${sourceUrl})
 - Tóm tắt gốc: ${rawSummary}
@@ -212,12 +235,32 @@ export async function synthesizeArticle(rawItem) {
 
 HÃY DỊCH VÀ VIẾT LẠI HOÀN CHỈNH THÀNH 100% TIẾNG VIỆT CHUẨN BÁO CHÍ:`;
 
-      const result = await callGemini(apiKey, inputPrompt);
+  // 1. Prefer Ollama Local (AutoSEO Homelab cluster) to reduce Gemini quota dependency
+  const ollamaUrl = (process.env.OLLAMA_URL || "").trim();
+  const ollamaModel = (process.env.OLLAMA_MODEL || "qwen2.5:3b").trim();
+  if (ollamaUrl) {
+    try {
+      const result = await callOllama(ollamaUrl, ollamaModel, inputPrompt);
       if (result && result.title && result.summary) {
-        return buildJournalisticArticle(result.title, result.summary, result.body || result.summary, sourceName, sourceUrl);
+        const built = buildJournalisticArticle(result.title, result.summary, result.body || result.summary, sourceName, sourceUrl);
+        return { ...built, usedAi: true, provider: `ollama:${ollamaModel}` };
       }
     } catch (err) {
-      console.warn(`[Synthesizer] Gemini API call failed: ${err.message}. Using neural translation...`);
+      console.warn(`[Synthesizer] Ollama (${ollamaModel}) failed: ${err.message}. Falling back to Gemini...`);
+    }
+  }
+
+  // 2. Fallback to Gemini API (header auth, no ?key= query string)
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim();
+  if (apiKey) {
+    try {
+      const result = await callGemini(apiKey, inputPrompt);
+      if (result && result.title && result.summary) {
+        const built = buildJournalisticArticle(result.title, result.summary, result.body || result.summary, sourceName, sourceUrl);
+        return { ...built, usedAi: true, provider: "gemini:gemini-2.5-flash" };
+      }
+    } catch (err) {
+      console.warn(`[Synthesizer] Gemini API call failed: ${err.message}. Falling back to GTX...`);
     }
   }
 
@@ -255,7 +298,7 @@ HÃY DỊCH VÀ VIẾT LẠI HOÀN CHỈNH THÀNH 100% TIẾNG VIỆT CHUẨN B�
       bodyVi = translatedParas.join("\n\n");
     }
 
-    return buildJournalisticArticle(titleVi, summaryVi, bodyVi, sourceName, sourceUrl);
+    return { ...buildJournalisticArticle(titleVi, summaryVi, bodyVi, sourceName, sourceUrl), usedAi: false, provider: "google-translate-gtx" };
   } catch (err) {
     console.error(`[Synthesizer] Synthesis pipeline error: ${err.message}`);
     // Absolute fallback: ensure title has Vietnamese marker

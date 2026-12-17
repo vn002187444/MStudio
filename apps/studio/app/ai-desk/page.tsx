@@ -29,7 +29,8 @@ export default function AiDeskPage() {
   const [token] = useCmsToken();
 
   const fetchRuns = useCallback(async () => {
-    const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+    const activeToken = token || "";
+      if (!activeToken) return;
     try {
       const res = await authedFetch(`${apiBaseUrl()}/agent-runs`, activeToken);
       if (res.ok) {
@@ -50,7 +51,8 @@ export default function AiDeskPage() {
   }, [fetchRuns]);
 
   async function handleGenerate() {
-    const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+    const activeToken = token || "";
+      if (!activeToken) return;
     setIsGenerating(true);
     setNotice("Đang kích hoạt AI Writer pipeline...");
     try {

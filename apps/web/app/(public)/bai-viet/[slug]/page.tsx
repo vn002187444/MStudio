@@ -189,8 +189,23 @@ export async function generateMetadata({
   }
 
   const origin = siteOrigin();
-  const cleanedArticleTitle = cleanText(article.title);
-  const title = cleanText(article.metaTitle || "") || `${cleanedArticleTitle} | MStudio Channel`;
+  const decodeBasicEntities = (input: string) =>
+    input
+      .replace(/&#x27;|&#39;|&apos;/gi, "'")
+      .replace(/&quot;/gi, '"')
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .trim();
+  const cleanedArticleTitle = decodeBasicEntities(cleanText(article.title));
+  const rawMetaTitle = decodeBasicEntities(cleanText(article.metaTitle || ""));
+  const preferredTitle = rawMetaTitle || cleanedArticleTitle;
+  const title =
+    preferredTitle.length > 68
+      ? `${preferredTitle.slice(0, 65).replace(/\s+\S*$/, "").trim()}…`
+      : preferredTitle.length <= 50
+        ? `${preferredTitle} | MStudio`
+        : preferredTitle;
   const description = cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle).slice(0, 200);
   const canonical = resolveCanonicalUrl(origin, article, slug);
   const imageUrl = article.ogImageUrl || article.heroImageUrl;
@@ -230,7 +245,18 @@ function normalizeArticleText(raw?: string, articleTitle?: string): string {
   return text;
 }
 
-function formatInlineMarkdown(text: string): string {
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatInlineMarkdown(rawText: string): string {
+  // H-05 Stored XSS Fix: escape raw HTML tags before markdown formatting
+  const text = escapeHtml(rawText);
   if (!text.includes("[") && !text.includes("*") && !text.includes("`")) return text;
   const codeTokens: string[] = [];
   let out = text.includes("`")
@@ -257,13 +283,13 @@ function formatInlineMarkdown(text: string): string {
 }
 
 function formatSummaryMarkdown(raw: string, articleTitle?: string): string {
-  let text = normalizeArticleText(raw, articleTitle);
+  let text = formatInlineMarkdown(normalizeArticleText(raw, articleTitle));
   text = text.replace(/^####\s+(.+)$/gm, "<div class='text-xs md:text-sm font-bold text-blue-300 [html.light_&]:text-blue-900 mt-3 mb-1'>$1</div>");
   text = text.replace(/^###\s+(.+)$/gm, "<div class='text-sm md:text-base font-bold text-blue-300 [html.light_&]:text-blue-900 mt-4 mb-1.5'>$1</div>");
   text = text.replace(/^##\s+(.+)$/gm, "<div class='text-base md:text-lg font-bold text-blue-200 [html.light_&]:text-blue-950 mt-4 mb-2'>$1</div>");
   text = text.replace(/\n{2,}/g, "<div class='h-3.5'></div>");
   text = text.replace(/\n/g, "<br />");
-  return formatInlineMarkdown(text);
+  return text;
 }
 
 function BodyWithToc({ cleanBody, headings }: { cleanBody: string; headings: ReturnType<typeof extractHeadings> }) {

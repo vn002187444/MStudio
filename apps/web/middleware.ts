@@ -21,11 +21,23 @@ export function middleware(request: NextRequest) {
     });
   }
 
+  const pathname = request.nextUrl.pathname;
+
+  // 301 redirect legacy /bai-viet & /blog index routes -> /moi-nhat (tránh 404)
+  if (pathname === "/bai-viet" || pathname === "/bai-viet/" || pathname === "/blog" || pathname === "/blog/") {
+    return NextResponse.redirect(new URL("/moi-nhat", request.url), 301);
+  }
+
   const response = NextResponse.next();
   response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   response.headers.set("X-Content-Type-Options", "nosniff");
   response.headers.set("X-Frame-Options", "SAMEORIGIN");
   response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  response.headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), interest-cohort=()");
+  response.headers.set(
+    "Content-Security-Policy",
+    "default-src 'self' https:; img-src 'self' https: data: blob:; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; frame-ancestors 'self';"
+  );
 
   // Gắn cờ nhận diện cho AI Search Bots hợp lệ
   if (ALLOWED_AI_SEARCH_BOT_REGEX.test(userAgent)) {
@@ -33,7 +45,6 @@ export function middleware(request: NextRequest) {
   }
 
   // Cloudflare Edge Cache-Control for public reader routes
-  const pathname = request.nextUrl.pathname;
   if (
     pathname === "/" ||
     pathname.startsWith("/bai-viet/") ||
@@ -46,7 +57,8 @@ export function middleware(request: NextRequest) {
     pathname.startsWith("/the-gioi") ||
     pathname.startsWith("/doi-song") ||
     pathname.startsWith("/giai-tri") ||
-    pathname.startsWith("/ai-channel")
+    pathname.startsWith("/ai-channel") ||
+    pathname.startsWith("/goc-toi")
   ) {
     response.headers.set(
       "Cache-Control",

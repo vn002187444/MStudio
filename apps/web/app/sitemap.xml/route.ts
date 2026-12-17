@@ -50,7 +50,19 @@ function resolveCanonicalArticleLoc(origin: string, article: SitemapArticleRow):
   return `${origin}/bai-viet/${slugOrId}`;
 }
 
-export async function GET() {
+const SITEMAP_SHARD_SIZE = 2500;
+
+function buildSitemapIndexXml(origin: string, shardCount: number): string {
+  const nowIso = new Date().toISOString();
+  const rows: string[] = [];
+  for (let i = 1; i <= shardCount; i++) {
+    rows.push(`  <sitemap><loc>${origin}/sitemap.xml?page=${i}</loc><lastmod>${nowIso}</lastmod></sitemap>`);
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${rows.join("\n")}\n</sitemapindex>`;
+}
+
+export async function GET(request?: Request) {
+  const pageParam = request ? Number(new URL(request.url).searchParams.get("page") || "0") : 0;
   const origin = siteOrigin();
   const entries: SitemapEntry[] = [];
   const seenLocs = new Set<string>();
@@ -115,7 +127,31 @@ export async function GET() {
     // API down: sitemap vẫn serve routes tĩnh (không 500).
   }
 
+  // Tách thành Sitemap Index khi > 2,500 URL để tránh file XML 11MB+ gây đứt kết nối crawler
+  if (entries.length > SITEMAP_SHARD_SIZE) {
+    const totalShards = Math.ceil(entries.length / SITEMAP_SHARD_SIZE);
+    if (!Number.isInteger(pageParam) || pageParam < 1 || pageParam > totalShards) {
+      return new Response(buildSitemapIndexXml(origin, totalShards), {
+        headers: {
+          "content-type": "application/xml; charset=utf-8",
+          "cache-control": "public, max-age=300, s-maxage=600",
+        },
+      });
+    }
+    const start = (pageParam - 1) * SITEMAP_SHARD_SIZE;
+    const shardEntries = entries.slice(start, start + SITEMAP_SHARD_SIZE);
+    return new Response(buildSitemap(shardEntries), {
+      headers: {
+        "content-type": "application/xml; charset=utf-8",
+        "cache-control": "public, max-age=300, s-maxage=600",
+      },
+    });
+  }
+
   return new Response(buildSitemap(entries), {
-    headers: { "content-type": "application/xml; charset=utf-8" },
+    headers: {
+      "content-type": "application/xml; charset=utf-8",
+      "cache-control": "public, max-age=300, s-maxage=600",
+    },
   });
 }

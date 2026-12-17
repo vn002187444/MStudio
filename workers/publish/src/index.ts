@@ -8,6 +8,7 @@ import {
   PublishConflictError,
   transitionArticle,
   TransitionError,
+  verifyBearer,
 } from "@mstudio/db";
 import { getCorrelationId } from "@mstudio/observability";
 import { buildSitemapEvent, canonicalizeUrl } from "@mstudio/seo";
@@ -21,8 +22,28 @@ type AppEnv = {
 
 const app = new Hono<AppEnv>();
 
+const PUBLISH_ALLOWED_ROLES = new Set(["admin", "editor", "reviewer"]);
+
 app.use("*", async (c, next) => {
   c.set("correlationId", getCorrelationId(c.req.raw));
+  await next();
+});
+
+// C-05: Enforce Bearer auth + RBAC on all /articles/* endpoints
+app.use("/articles/*", async (c, next) => {
+  const identity = await verifyBearer(c.req.raw.headers.get("authorization"), c.env.DB);
+  if (!identity) {
+    return c.json(
+      { error: { code: "UNAUTHORIZED", message: "Bearer token required" } },
+      401,
+    );
+  }
+  if (!PUBLISH_ALLOWED_ROLES.has(identity.role)) {
+    return c.json(
+      { error: { code: "FORBIDDEN", message: "Insufficient role for publish worker" } },
+      403,
+    );
+  }
   await next();
 });
 

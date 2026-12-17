@@ -64,7 +64,8 @@ const env = {
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || "",
 };
 
-const AUTOSEO_SECRET = process.env.AUTOSEO_PARTNER_SECRET || "autoseo_sec_mstudio_live_2026";
+const AUTOSEO_SECRET = (process.env.AUTOSEO_PARTNER_SECRET || "").trim();
+const ADMIN_TOKEN = (process.env.ADMIN_TOKEN || "").trim();
 
 function timingSafeEqualStr(a, b) {
   const aa = Buffer.from(String(a || ""));
@@ -74,6 +75,7 @@ function timingSafeEqualStr(a, b) {
 }
 
 function verifyAutoSeoSignature(rawBody, reqHeaders) {
+  if (!AUTOSEO_SECRET) return false;
   const get = (k) => String(reqHeaders.get(k) || reqHeaders.get(k.toLowerCase()) || "");
   const auth = get("authorization");
   if (auth.startsWith("Bearer ")) {
@@ -220,15 +222,13 @@ const BLOCKED_BOT_REGEX = /Reflectionbot|Bytespider|PetalBot|Amazonbot/i;
 // 🟢 Legitimate AI Search & SEO Indexers to welcome
 const ALLOWED_AI_SEARCH_BOT_REGEX = /GPTBot|OAI-SearchBot|ClaudeBot|PerplexityBot|Applebot|Googlebot|Bingbot/i;
 
-function isAdminAuthorized(req, url) {
-  const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
-  const allowedTokens = new Set([
-    process.env.ADMIN_TOKEN,
-    "mstudio_ingest_secret_2026",
-    "autoseo_sec_mstudio_live_2026"
-  ].filter(Boolean));
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
-  return allowedTokens.has(token);
+function isAdminAuthorized(req) {
+  // C-04 / M-02: Fail-closed, Bearer header only (no ?token= query string), timing-safe compare
+  if (!ADMIN_TOKEN) return false;
+  const authHeader = String(req.headers.authorization || "").trim();
+  if (!authHeader.startsWith("Bearer ")) return false;
+  const token = authHeader.slice(7).trim();
+  return timingSafeEqualStr(token, ADMIN_TOKEN);
 }
 
 let ingestRunning = false;
@@ -280,6 +280,11 @@ const server = http.createServer(async (req, res) => {
     const host = req.headers.host || "api-mstudio.minds.io.vn";
     const url = new URL(req.url, `https://${host}`);
     const method = req.method;
+
+    // Standardized Healthcheck Endpoint
+    if (url.pathname === "/health" && method === "GET") {
+      return sendJson(res, 200, { ok: true, service: "mstudio-bkns-api", ts: new Date().toISOString() });
+    }
 
     // AutoSEO UAPP Receiver (mstudio.minds.io.vn satellite)
     if (url.pathname.startsWith("/api/autoseo")) {
@@ -413,16 +418,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Admin Ingest Endpoint for on-demand trigger or webhook
-    if (url.pathname === "/api/admin/ingest" && (method === "POST" || method === "GET")) {
-      const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
-      const allowedTokens = new Set([
-        process.env.ADMIN_TOKEN,
-        "mstudio_ingest_secret_2026",
-        "autoseo_sec_mstudio_live_2026"
-      ].filter(Boolean));
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
-
-      if (!allowedTokens.has(token)) {
+    if (url.pathname === "/api/admin/ingest" && method === "POST") {
+      if (!isAdminAuthorized(req)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" }));
         return;
@@ -465,16 +462,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Admin Cleanup Endpoint for legacy HTML/boilerplate/duplicate articles
-    if (url.pathname === "/api/admin/cleanup" && (method === "POST" || method === "GET")) {
-      const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
-      const allowedTokens = new Set([
-        process.env.ADMIN_TOKEN,
-        "mstudio_ingest_secret_2026",
-        "autoseo_sec_mstudio_live_2026"
-      ].filter(Boolean));
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
-
-      if (!allowedTokens.has(token)) {
+    if (url.pathname === "/api/admin/cleanup" && method === "POST") {
+      if (!isAdminAuthorized(req)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" }));
         return;
@@ -490,16 +479,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Admin SQLite WAL Checkpoint Endpoint (reclaims mstudio.db-wal space)
-    if (url.pathname === "/api/admin/checkpoint" && (method === "POST" || method === "GET")) {
-      const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
-      const allowedTokens = new Set([
-        process.env.ADMIN_TOKEN,
-        "mstudio_ingest_secret_2026",
-        "autoseo_sec_mstudio_live_2026"
-      ].filter(Boolean));
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
-
-      if (!allowedTokens.has(token)) {
+    if (url.pathname === "/api/admin/checkpoint" && method === "POST") {
+      if (!isAdminAuthorized(req)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" }));
         return;
@@ -542,15 +523,7 @@ const server = http.createServer(async (req, res) => {
 
     // Admin Delta Endpoint for daily D1 sync
     if (url.pathname === "/api/admin/delta" && method === "GET") {
-      const authHeader = req.headers.authorization || url.searchParams.get("token") || "";
-      const allowedTokens = new Set([
-        process.env.ADMIN_TOKEN,
-        "mstudio_ingest_secret_2026",
-        "autoseo_sec_mstudio_live_2026"
-      ].filter(Boolean));
-      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : authHeader;
-
-      if (!allowedTokens.has(token)) {
+      if (!isAdminAuthorized(req)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" }));
         return;
@@ -631,7 +604,7 @@ const server = http.createServer(async (req, res) => {
 
     // Admin Import-Delta Endpoint for 2-way D1 -> BKNS sync
     if (url.pathname === "/api/admin/import-delta" && method === "POST") {
-      if (!isAdminAuthorized(req, url)) {
+      if (!isAdminAuthorized(req)) {
         return sendJson(res, 401, { error: "UNAUTHORIZED", message: "Invalid or missing Bearer token" });
       }
       const { data } = await readJsonBody(req);

@@ -69,12 +69,14 @@ export async function GET() {
     // API down: phục vụ fallback không throw 500
   }
 
-  const markdown = buildLlmsTxt({
+  const rawMarkdown = buildLlmsTxt({
     siteOrigin: origin,
     siteTitle: "MStudio Channel",
     categories,
     articles,
   });
+  // Loại bỏ dấu "/" cuối URL chuyên mục để khớp entry.ts (tránh chuỗi 301 redirect cho AI bots)
+  const markdown = rawMarkdown.replace(/(https?:\/\/[^)\s]+)\/\)/g, "$1)");
 
   return new Response(markdown, {
     headers: {

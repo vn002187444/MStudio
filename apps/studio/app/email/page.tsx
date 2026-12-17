@@ -218,7 +218,8 @@ export default function EmailMailboxPage() {
   useEffect(() => {
     async function loadEmails() {
       try {
-        const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+        const activeToken = token || "";
+      if (!activeToken) return;
         const res = await fetch(`${apiBaseUrl()}/emails`, {
           headers: {
             Authorization: `Bearer ${activeToken}`,
@@ -307,7 +308,8 @@ export default function EmailMailboxPage() {
       prev.map((m) => (m.id === id ? { ...m, starred: nextStarred } : m))
     );
     try {
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       await fetch(`${apiBaseUrl()}/emails/${id}/star`, {
         method: "PATCH",
         headers: {
@@ -327,7 +329,8 @@ export default function EmailMailboxPage() {
       prev.map((m) => (m.id === id ? { ...m, status: newStatus } : m))
     );
     try {
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       await fetch(`${apiBaseUrl()}/emails/${id}/status`, {
         method: "PATCH",
         headers: {
@@ -367,7 +370,8 @@ export default function EmailMailboxPage() {
     setReplyStatus("Đang gửi phản hồi...");
 
     try {
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       await fetch(`${apiBaseUrl()}/email/send`, {
         method: "POST",
         headers: {
@@ -426,7 +430,8 @@ export default function EmailMailboxPage() {
         ? "vn002187444@gmail.com" 
         : composeTo;
 
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const res = await fetch(`${apiBaseUrl()}/email/send`, {
         method: "POST",
         headers: {

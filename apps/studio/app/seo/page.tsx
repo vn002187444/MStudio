@@ -98,7 +98,8 @@ export default function SeoDiscoveryPage() {
   const loadRedirects = useCallback(async () => {
     try {
       setRedirectLoading(true);
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const res = await fetch(`${apiBaseUrl()}/redirects`, {
         headers: { Authorization: `Bearer ${activeToken}` },
       });
@@ -118,7 +119,8 @@ export default function SeoDiscoveryPage() {
     try {
       setGscLoading(true);
       setGscError(null);
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const url = `${apiBaseUrl()}/seo/gsc/overview` + (force ? "?force=true" : "");
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${activeToken}` },
@@ -140,7 +142,8 @@ export default function SeoDiscoveryPage() {
   const loadGscHealth = useCallback(async () => {
     try {
       setHealthLoading(true);
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const res = await fetch(`${apiBaseUrl()}/seo/gsc/health`, {
         headers: { Authorization: `Bearer ${activeToken}` },
       });
@@ -158,7 +161,8 @@ export default function SeoDiscoveryPage() {
   const verifyGscConnection = async () => {
     try {
       setHealthLoading(true);
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const res = await fetch(`${apiBaseUrl()}/seo/gsc/verify`, {
         method: "POST",
         headers: { Authorization: `Bearer ${activeToken}` },
@@ -184,7 +188,8 @@ export default function SeoDiscoveryPage() {
   async function handleAddRedirect() {
     if (!newFrom.trim() || !newTo.trim()) return;
     try {
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const res = await fetch(`${apiBaseUrl()}/redirects`, {
         method: "POST",
         headers: {
@@ -209,7 +214,8 @@ export default function SeoDiscoveryPage() {
 
   async function handleDeleteRedirect(id: string) {
     try {
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       await fetch(`${apiBaseUrl()}/redirects/${id}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${activeToken}` },
@@ -226,7 +232,8 @@ export default function SeoDiscoveryPage() {
       return;
     }
     try {
-      const activeToken = token || "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+      const activeToken = token || "";
+      if (!activeToken) return;
       const res = await fetch(`${apiBaseUrl()}/seo/gsc/key`, {
         method: "POST",
         headers: {

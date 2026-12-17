@@ -2,8 +2,8 @@ import crypto from "node:crypto";
 
 const S3_ENDPOINT = (process.env.S3_ENDPOINT || "https://s3.minds.io.vn").replace(/\/+$/, "");
 const S3_BUCKET = process.env.S3_MEDIA_BUCKET || "mstudio-media";
-const S3_ACCESS_KEY = process.env.S3_ACCESS_KEY || "minioadmin";
-const S3_SECRET_KEY = process.env.S3_SECRET_KEY || "minioadmin_secure_pass_2026";
+const S3_ACCESS_KEY = (process.env.S3_ACCESS_KEY || "").trim();
+const S3_SECRET_KEY = (process.env.S3_SECRET_KEY || "").trim();
 const S3_REGION = process.env.S3_REGION || "us-east-1";
 
 // Domains that block cross-origin hotlinking (CORP/403) or serve multi-MB unoptimized files
@@ -41,6 +41,7 @@ function extFromContentType(ct, fallbackUrl) {
 }
 
 export function shouldMirrorImageUrl(url) {
+  if (!S3_ACCESS_KEY || !S3_SECRET_KEY) return false;
   if (!url || !url.startsWith("http")) return false;
   if (url.startsWith(`${S3_ENDPOINT}/`)) return false;
   if (url.includes("images.unsplash.com")) return false;

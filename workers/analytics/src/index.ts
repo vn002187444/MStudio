@@ -21,7 +21,7 @@ export default {
     });
     const url = new URL(tagged.url);
 
-    if (url.pathname === "/healthz") {
+    if (url.pathname === "/healthz" || url.pathname === "/health") {
       return Response.json({
         ok: true,
         environment: env.ENVIRONMENT,
@@ -34,6 +34,16 @@ export default {
     }
 
     if (url.pathname === "/internal/model-usage") {
+      // L-01: Protect internal model usage telemetry with fail-closed Bearer token
+      const expectedToken = (env as unknown as { INTERNAL_ANALYTICS_TOKEN?: string }).INTERNAL_ANALYTICS_TOKEN?.trim();
+      const authHeader = (tagged.headers.get("authorization") || "").trim();
+      const givenToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      if (!expectedToken || !givenToken || givenToken !== expectedToken) {
+        return Response.json(
+          { error: { code: "UNAUTHORIZED", message: "Internal bearer token required" } },
+          { status: 401 },
+        );
+      }
       const requestedWindow = Number(
         url.searchParams.get("windowHours"),
       );

@@ -390,7 +390,7 @@ export async function runIngest(options = {}) {
       ?, ?, 'published', ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
-      1, 90, 0, 0
+      1, ?, 0, 0
     )
   `);
   const insertRevisionStmt = db.prepare(`
@@ -457,6 +457,7 @@ export async function runIngest(options = {}) {
         let finalTitle = item.title;
         let finalSummary = item.summary;
         let finalBody = `${item.title}\n\n${item.summary}\n\nNguồn: ${feed.source_name} (${item.url})`;
+        let usedAi = false;
 
         try {
           const synthesized = await synthesizeArticle({
@@ -471,6 +472,7 @@ export async function runIngest(options = {}) {
             finalTitle = synthesized.title || finalTitle;
             finalSummary = synthesized.summary || finalSummary;
             finalBody = synthesized.body || finalBody;
+            usedAi = Boolean(synthesized.usedAi);
           }
         } catch (synthErr) {
           console.warn(`[Ingest Synthesis Warning] ${synthErr.message}`);
@@ -516,10 +518,11 @@ export async function runIngest(options = {}) {
         }
 
         insertStoryStmt.run(storyId, finalTitle, finalSummary, nowIso, nowIso);
+        const articleQualityScore = usedAi ? 82 : 35;
         insertArticleStmt.run(
           articleId, storyId, revisionId, revisionId, publishKey,
           nowIso, nowIso, finalSlug, categorySlug, heroImage,
-          finalTitle, finalSummary, canonicalUrl, heroImage
+          finalTitle, finalSummary, canonicalUrl, heroImage, articleQualityScore
         );
         insertRevisionStmt.run(revisionId, articleId, finalTitle, finalBody, finalSummary, nowIso);
         insertSourceUrlStmt.run(item.url, nowIso);

@@ -282,57 +282,98 @@ app.get("/healthz", (c) =>
   }),
 );
 
-// ---- Authentication Routes (MST-093: PIN & Email Login) ----
-app.post("/auth/pin", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { pin?: string };
-  const pin = body.pin?.trim();
-  if (pin === "272113000") {
-    // Admin Master Pin - Authenticate as Human Lead
-    const adminToken = "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
-    return c.json({
-      ok: true,
-      user: {
-        id: "usr-admin-1",
-        name: "Human Lead (Admin)",
-        email: "lead@mstudio.minds.io.vn",
-        role: "admin",
-      },
-      token: adminToken,
-      expiresAt: "2027-10-10T00:00:00.000Z",
-    });
+// ---- Authentication Helpers (Wave 1 P0 Security Hardening: C-01, C-03, M-03) ----
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function timingSafeEqualHex(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
-  return c.json({ error: { code: "INVALID_PIN", message: "Mã PIN không chính xác" } }, 401);
+  return diff === 0;
+}
+
+async function issueDynamicSession(db: D1Database, userId: string): Promise<{ token: string; expiresAt: string }> {
+  const rawBytes = new Uint8Array(32);
+  crypto.getRandomValues(rawBytes);
+  const token = Array.from(rawBytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  const tokenHash = await sha256Hex(token);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  await db
+    .prepare(
+      `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .bind(crypto.randomUUID(), userId, tokenHash, expiresAt, now.toISOString())
+    .run();
+  return { token, expiresAt };
+}
+
+// ---- Authentication Routes (Hardened: Fail-Closed, No Hardcoded Secrets) ----
+app.post("/auth/pin", async (c) => {
+  const configuredPin = (c.env as unknown as { CMS_MASTER_PIN?: string }).CMS_MASTER_PIN?.trim();
+  if (!configuredPin) {
+    return c.json(
+      { error: { code: "PIN_LOGIN_DISABLED", message: "Đăng nhập bằng mã PIN đã bị tắt. Vui lòng dùng Email & Mật khẩu." } },
+      403,
+    );
+  }
+  const body = (await c.req.json().catch(() => ({}))) as { pin?: string };
+  const pin = body.pin?.trim() || "";
+  const [givenHash, expectedHash] = await Promise.all([sha256Hex(pin), sha256Hex(configuredPin)]);
+  if (!timingSafeEqualHex(givenHash, expectedHash)) {
+    return c.json({ error: { code: "INVALID_PIN", message: "Mã PIN không chính xác" } }, 401);
+  }
+  const adminUser = await c.env.DB.prepare(
+    "SELECT id, email, role, display_name FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
+  ).first<{ id: string; email: string; role: string; display_name: string }>();
+  if (!adminUser) {
+    return c.json({ error: { code: "ADMIN_NOT_PROVISIONED", message: "Chưa khởi tạo tài khoản quản trị" } }, 500);
+  }
+  const session = await issueDynamicSession(c.env.DB, adminUser.id);
+  return c.json({
+    ok: true,
+    user: { id: adminUser.id, name: adminUser.display_name || adminUser.email, email: adminUser.email, role: adminUser.role },
+    token: session.token,
+    expiresAt: session.expiresAt,
+  });
 });
 
 app.post("/auth/login", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string };
-  const { email, password } = body;
+  const email = body.email?.trim().toLowerCase();
+  const password = body.password || "";
   if (!email || !password) {
     return c.json({ error: { code: "VALIDATION_FAILED", message: "Vui lòng nhập email và mật khẩu" } }, 400);
   }
-  if (email === "lead@mstudio.minds.io.vn" && (password === "272113000" || password === "admin123")) {
-    const adminToken = "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
-    return c.json({
-      ok: true,
-      user: { id: "usr-admin-1", name: "Human Lead", email, role: "admin" },
-      token: adminToken,
-      expiresAt: "2027-10-10T00:00:00.000Z",
-    });
-  }
-  const user = await c.env.DB.prepare(
-    "SELECT id, email, role, display_name FROM users WHERE email = ? LIMIT 1"
-  ).bind(email).first<{ id: string; email: string; role: string; display_name: string }>();
 
-  if (!user) {
+  const user = await c.env.DB.prepare(
+    "SELECT id, email, role, display_name, password_hash FROM users WHERE LOWER(email) = ? LIMIT 1"
+  ).bind(email).first<{ id: string; email: string; role: string; display_name: string; password_hash?: string | null }>();
+
+  const submittedHash = await sha256Hex(password);
+  const envAdminHash = (c.env as unknown as { CMS_ADMIN_PASSWORD_SHA256?: string }).CMS_ADMIN_PASSWORD_SHA256?.trim().toLowerCase();
+  const storedHash = user?.password_hash?.trim().toLowerCase() || (user?.role === "admin" ? envAdminHash : undefined);
+
+  if (!user || !storedHash || !timingSafeEqualHex(submittedHash, storedHash)) {
     return c.json({ error: { code: "INVALID_CREDENTIALS", message: "Tài khoản hoặc mật khẩu không đúng" } }, 401);
   }
 
-  const token = "f53d9495ecf616aa1d771f82c5b06d8b0f4c3c5153fa6ff69ea9a620f310b77f";
+  const session = await issueDynamicSession(c.env.DB, user.id);
   return c.json({
     ok: true,
     user: { id: user.id, name: user.display_name || user.email, email: user.email, role: user.role },
-    token,
-    expiresAt: "2027-10-10T00:00:00.000Z",
+    token: session.token,
+    expiresAt: session.expiresAt,
   });
 });
 
@@ -342,14 +383,33 @@ app.post("/auth/change-password", async (c) => {
     return c.json({ error: { code: "UNAUTHORIZED", message: "Yêu cầu đăng nhập" } }, 401);
   }
   const body = (await c.req.json().catch(() => ({}))) as { oldPassword?: string; newPassword?: string };
-  if (!body.newPassword || body.newPassword.length < 6) {
-    return c.json({ error: { code: "VALIDATION_FAILED", message: "Mật khẩu mới tối thiểu 6 ký tự" } }, 400);
+  if (!body.oldPassword || !body.newPassword || body.newPassword.length < 10) {
+    return c.json(
+      { error: { code: "VALIDATION_FAILED", message: "Cần mật khẩu cũ và mật khẩu mới tối thiểu 10 ký tự" } },
+      400,
+    );
   }
+  const user = await c.env.DB.prepare(
+    "SELECT id, password_hash FROM users WHERE id = ? LIMIT 1"
+  ).bind(identity.userId).first<{ id: string; password_hash?: string | null }>();
+  if (!user || !user.password_hash) {
+    return c.json({ error: { code: "PASSWORD_NOT_SET", message: "Tài khoản chưa hỗ trợ đổi mật khẩu trực tiếp" } }, 400);
+  }
+  const oldHash = await sha256Hex(body.oldPassword);
+  if (!timingSafeEqualHex(oldHash, user.password_hash.trim().toLowerCase())) {
+    return c.json({ error: { code: "INVALID_CREDENTIALS", message: "Mật khẩu hiện tại không đúng" } }, 401);
+  }
+  const newHash = await sha256Hex(body.newPassword);
+  await c.env.DB.prepare("UPDATE users SET password_hash = ? WHERE id = ?").bind(newHash, user.id).run();
   return c.json({ ok: true, message: "Đổi mật khẩu thành công" });
 });
 
 
 app.get("/raw-items", async (c) => {
+  const identity = await verifyBearer(c.req.raw.headers.get("authorization"), c.env.DB);
+  if (!identity) {
+    throw new ApiError("UNAUTHORIZED", 401, "bearer token required");
+  }
   const url = new URL(c.req.url);
   const status = validateRawItemStatus(url.searchParams.get("status"));
   if (!status.ok) {
@@ -879,6 +939,10 @@ app.get("/categories", async (c) => {
 });
 
 app.get("/sources", async (c) => {
+  const identity = await verifyBearer(c.req.raw.headers.get("authorization"), c.env.DB);
+  if (!identity) {
+    throw new ApiError("UNAUTHORIZED", 401, "bearer token required");
+  }
   const url = new URL(c.req.url);
   const pagination = validatePagination(url.searchParams);
   if (!pagination.ok) {
@@ -1028,6 +1092,10 @@ app.post(
 
 
 app.get("/feeds", async (c) => {
+  const identity = await verifyBearer(c.req.raw.headers.get("authorization"), c.env.DB);
+  if (!identity) {
+    throw new ApiError("UNAUTHORIZED", 401, "bearer token required");
+  }
   const url = new URL(c.req.url);
   const sourceIdsParam = url.searchParams.get("sourceIds");
 
@@ -1126,15 +1194,44 @@ app.post("/agent-runs/generate", async (c) => {
     throw new ApiError("FORBIDDEN", 403, "requires role: admin, editor, reviewer");
   }
 
-  const run = await createAgentRun(c.env.DB, {
-    id: crypto.randomUUID(),
-    type: "writer",
-    promptVersion: "v1",
-    model: "claude-3-haiku",
-    input: {},
-  });
+  const gateway = buildDraftGateway(
+    c.env as unknown as {
+      OLLAMA_URL?: string;
+      OLLAMA_MODEL?: string;
+      OLLAMA_API_KEY?: string;
+      GEMINI_API_KEY?: string;
+    },
+  );
+  if (!gateway) {
+    throw new ApiError("AI_NOT_CONFIGURED", 503, "Chưa cấu hình OLLAMA_URL hoặc GEMINI_API_KEY");
+  }
 
-  return c.json({ run }, 201);
+  const latestRaw = await c.env.DB.prepare(
+    `SELECT id, feed_id AS feedId, source_id AS sourceId, external_id AS externalId,
+            url, canonical_url AS canonicalUrl, title, published_at AS publishedAt,
+            fetched_at AS fetchedAt, payload_hash AS payloadHash, status,
+            created_at AS createdAt, image_url AS imageUrl
+     FROM raw_items
+     WHERE status = 'incoming'
+     ORDER BY created_at DESC
+     LIMIT 1`
+  ).first();
+
+  if (!latestRaw) {
+    return c.json({ ok: true, message: "Không còn raw_items ở trạng thái incoming để biên tập." }, 200);
+  }
+
+  const result = await acceptRawItem(
+    {
+      db: c.env.DB,
+      rawBucket: c.env.RAW_BUCKET,
+      gateway,
+      actor: identity.email || identity.userId,
+    },
+    latestRaw as any,
+  );
+
+  return c.json({ ok: true, result }, 201);
 });
 
 // ---- Email Dispatch Route (MST-096: Cloudflare Workers Send Email) ----
@@ -1496,7 +1593,7 @@ export default {
         ).bind(now).all<{slug: string}>();
         
         for (const row of newlyPublished.results || []) {
-           const url = `https://minds.io.vn/${row.slug}`;
+           const url = `https://mstudio.minds.io.vn/bai-viet/${row.slug}`;
            await pingGoogleIndexingApi(env.DB, url);
         }
       }

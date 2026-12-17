@@ -23,7 +23,7 @@ import {
   runEvidenceVerification,
   type EvidenceVerificationOutput,
 } from "@mstudio/evidence-writer";
-import { GeminiAdapter, ModelGateway } from "@mstudio/model-gateway";
+import { GeminiAdapter, ModelGateway, MultiProviderRouter, OllamaAdapter, type NamedProvider } from "@mstudio/model-gateway";
 import type { Logger } from "@mstudio/observability";
 
 export class RawItemDecisionConflictError extends Error {
@@ -56,14 +56,35 @@ export interface RejectDeps {
  * không có key -> undefined -> accept flow chạy fallback raw.
  */
 export function buildDraftGateway(env: {
+  OLLAMA_URL?: string;
+  OLLAMA_MODEL?: string;
+  OLLAMA_API_KEY?: string;
   GEMINI_API_KEY?: string;
 }): ModelGateway | undefined {
+  const providers: NamedProvider[] = [];
+  const ollamaUrl = env.OLLAMA_URL?.trim();
+  if (ollamaUrl) {
+    providers.push({
+      name: "ollama-local",
+      provider: new OllamaAdapter({
+        baseUrl: ollamaUrl,
+        defaultModel: env.OLLAMA_MODEL?.trim() || "qwen2.5:3b",
+        apiKey: env.OLLAMA_API_KEY?.trim(),
+      }),
+    });
+  }
   const apiKey = env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
+  if (apiKey) {
+    providers.push({
+      name: "gemini",
+      provider: new GeminiAdapter({ apiKey }),
+    });
+  }
+  if (providers.length === 0) {
     return undefined;
   }
   return new ModelGateway({
-    provider: new GeminiAdapter({ apiKey }),
+    provider: providers.length === 1 ? providers[0].provider : new MultiProviderRouter({ providers }),
   });
 }
 
@@ -237,7 +258,7 @@ function composeRawDraft(
 }
 
 export function generateSlug(text: string): string {
-  const normalized = decodeEntities(text)
+  let normalized = decodeEntities(text)
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -246,7 +267,12 @@ export function generateSlug(text: string): string {
     .trim()
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")
-    .slice(0, 80);
+    .replace(/^-|-$/g, "");
+  if (normalized.length > 80) {
+    const cut = normalized.slice(0, 80);
+    const lastDash = cut.lastIndexOf("-");
+    normalized = (lastDash >= 40 ? cut.slice(0, lastDash) : cut).replace(/-$/g, "");
+  }
   return normalized || `tin-tuc-${Date.now()}`;
 }
 
@@ -494,7 +520,8 @@ export async function acceptRawItem(
     heroImageUrl,
     ogImageUrl: heroImageUrl,
     sourceCount: 1,
-    qualityScore: 88,
+    // Chỉ chấm điểm cao khi đã qua AI evidence-writer; raw RSS fallback không được giả mạo "Đã xác thực"
+    qualityScore: aiDraft ? 82 : 35,
     now,
   });
 
