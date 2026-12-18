@@ -197,8 +197,8 @@ export async function generateMetadata({
       .replace(/&lt;/gi, "<")
       .replace(/&gt;/gi, ">")
       .trim();
-  const cleanedArticleTitle = decodeBasicEntities(cleanText(article.title));
-  const rawMetaTitle = decodeBasicEntities(cleanText(article.metaTitle || ""));
+  const cleanedArticleTitle = stripForeignArtifacts(decodeBasicEntities(cleanText(article.title)));
+  const rawMetaTitle = stripForeignArtifacts(decodeBasicEntities(cleanText(article.metaTitle || "")));
   const preferredTitle = rawMetaTitle || cleanedArticleTitle;
   const title =
     preferredTitle.length > 68
@@ -206,7 +206,9 @@ export async function generateMetadata({
       : preferredTitle.length <= 50
         ? `${preferredTitle} | MStudio`
         : preferredTitle;
-  const description = cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle).slice(0, 200);
+  const description = stripForeignArtifacts(
+    cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle)
+  ).slice(0, 200);
   const canonical = resolveCanonicalUrl(origin, article, slug);
   const imageUrl = article.ogImageUrl || article.heroImageUrl || `${origin}/opengraph-image`;
 
@@ -234,17 +236,33 @@ export async function generateMetadata({
   };
 }
 
+const FOREIGN_ARTIFACT_REGEX = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+/g;
+
+function stripForeignArtifacts(raw?: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/([\p{L}\p{N}])[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+([\p{L}\p{N}])/gu, "$1 $2")
+    .replace(FOREIGN_ARTIFACT_REGEX, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .trim();
+}
+
 function normalizeArticleText(raw?: string, articleTitle?: string): string {
   if (!raw) return "";
   let text = normalizeMarkdownBody(raw, articleTitle);
   if (!text) return "";
 
-  // Loại bỏ ký tự Hán/Nhật/Hàn/Ả Rập/U+FFFD lạc từ các bài cũ và tách heading ## nội dòng thành block riêng
-  text = text.replace(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+/g, "");
+  // Loại bỏ ký tự Hán/Nhật/Hàn/Ả Rập/U+FFFD lạc từ các bài cũ (giữ khoảng trắng giữa 2 từ)
+  text = text
+    .replace(/([\p{L}\p{N}])[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+([\p{L}\p{N}])/gu, "$1 $2")
+    .replace(FOREIGN_ARTIFACT_REGEX, "");
+  // Tách heading ## nội dòng thành block riêng và gộp ký hiệu heading bị lặp (vd: "### ### 1." -> "### 1.")
   text = text.replace(/([^\n#])\s+(#{2,4}\s+)/g, "$1\n\n$2");
   text = text.replace(/([^\n])\n(#{2,4}\s+[^\n]+)/g, "$1\n\n$2");
   text = text.replace(/(#{2,4}\s+[^\n]+)\n([^\n])/g, "$1\n\n$2");
   text = text.replace(/([^\n])\n([-*]\s+[^\n]+)/g, "$1\n\n$2");
+  text = text.replace(/^(#{2,4})\s+(?:#{1,4}\s+)+/gm, "$1 ");
   return text;
 }
 
@@ -500,7 +518,7 @@ export default async function ArticlePage({
   }
 
   const origin = siteOrigin();
-  const cleanedTitle = cleanText(article.title);
+  const cleanedTitle = stripForeignArtifacts(cleanText(article.title));
   const cleanedSummary = article.summary ? normalizeArticleText(article.summary, cleanedTitle) : undefined;
   const canonicalUrl = resolveCanonicalUrl(origin, article, slug);
   const related = await fetchRelatedArticles(article.id, article.categorySlug);
@@ -662,7 +680,7 @@ export default async function ArticlePage({
                           {item.reason}
                         </span>
                         <h4 className="text-xs font-bold text-white [html.light_&]:text-slate-900 group-hover:text-cyan-200 [html.light_&]:group-hover:text-blue-600 line-clamp-2 leading-snug">
-                          {cleanText(item.title)}
+                          {stripForeignArtifacts(cleanText(item.title))}
                         </h4>
                       </a>
                     ))}
@@ -681,12 +699,14 @@ export default async function ArticlePage({
             newsArticleJsonLd(
               {
                 title: cleanedTitle,
-                summary: cleanMetaDescription(article.metaDescription || article.summary || cleanedTitle).slice(0, 200),
+                summary: stripForeignArtifacts(
+                  cleanMetaDescription(article.metaDescription || cleanedSummary || article.summary || cleanedTitle)
+                ).slice(0, 200),
                 publishedAt: article.createdAt || article.updatedAt || new Date().toISOString(),
                 modifiedAt: article.updatedAt || article.createdAt || new Date().toISOString(),
                 author: article.sources?.[0]?.name || "Ban Biên Tập MStudio",
                 slug: article.slug || slug,
-                mainImage: article.heroImageUrl || article.sources?.[0]?.originUrl,
+                mainImage: article.ogImageUrl || article.heroImageUrl || `${origin}/opengraph-image`,
               },
               origin
             )

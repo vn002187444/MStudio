@@ -244,9 +244,11 @@ function isAdminAuthorized(req) {
 let ingestRunning = false;
 let lastIngestSummary = null;
 let sitemapCache = { limit: 0, body: "", expiresAt: 0 };
+let newsSitemapCache = { key: "", body: "", expiresAt: 0 };
 
 function invalidateSitemapCache() {
   sitemapCache = { limit: 0, body: "", expiresAt: 0 };
+  newsSitemapCache = { key: "", body: "", expiresAt: 0 };
 }
 
 function triggerBackgroundIngest(maxFeeds, sourceLabel) {
@@ -522,6 +524,42 @@ const server = http.createServer(async (req, res) => {
         ).all(limit);
         payloadJson = JSON.stringify({ rows });
         sitemapCache = { limit, body: payloadJson, expiresAt: nowMs + 60_000 };
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=300",
+      });
+      res.end(payloadJson);
+      return;
+    }
+
+    // Lightweight News Sitemap Endpoint (48h SQLite window + 60s in-memory cache)
+    if (url.pathname === "/articles/news-sitemap" && method === "GET") {
+      const rawHours = Number(url.searchParams.get("hours") || "48");
+      const hours = Number.isFinite(rawHours)
+        ? Math.max(1, Math.min(168, Math.floor(rawHours)))
+        : 48;
+      const rawLimit = Number(url.searchParams.get("limit") || "1000");
+      const limit = Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(1000, Math.floor(rawLimit)))
+        : 1000;
+      const cacheKey = `${hours}:${limit}`;
+      const nowMs = Date.now();
+      let payloadJson = "";
+      if (newsSitemapCache.body && newsSitemapCache.key === cacheKey && nowMs < newsSitemapCache.expiresAt) {
+        payloadJson = newsSitemapCache.body;
+      } else {
+        const sinceIso = new Date(nowMs - hours * 60 * 60 * 1000).toISOString();
+        const rows = sqlite.prepare(
+          `SELECT id, slug, title, updated_at AS updatedAt
+           FROM articles
+           WHERE status IN ('published', 'updated', 'corrected')
+             AND updated_at >= ?
+           ORDER BY updated_at DESC, id DESC
+           LIMIT ?`
+        ).all(sinceIso, limit);
+        payloadJson = JSON.stringify({ rows });
+        newsSitemapCache = { key: cacheKey, body: payloadJson, expiresAt: nowMs + 60_000 };
       }
       res.writeHead(200, {
         "Content-Type": "application/json; charset=utf-8",
