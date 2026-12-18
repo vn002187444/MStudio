@@ -551,11 +551,13 @@ const server = http.createServer(async (req, res) => {
       } else {
         const sinceIso = new Date(nowMs - hours * 60 * 60 * 1000).toISOString();
         const rows = sqlite.prepare(
-          `SELECT id, slug, title, updated_at AS updatedAt
-           FROM articles
-           WHERE status IN ('published', 'updated', 'corrected')
-             AND updated_at >= ?
-           ORDER BY updated_at DESC, id DESC
+          `SELECT a.id, a.slug, COALESCE(r.title, a.meta_title, a.slug) AS title, a.updated_at AS updatedAt
+           FROM articles a
+           LEFT JOIN article_revisions r ON r.id = a.published_revision_id
+           WHERE a.status IN ('published', 'updated', 'corrected')
+             AND a.slug IS NOT NULL
+             AND a.updated_at >= ?
+           ORDER BY a.updated_at DESC, a.id DESC
            LIMIT ?`
         ).all(sinceIso, limit);
         payloadJson = JSON.stringify({ rows });
