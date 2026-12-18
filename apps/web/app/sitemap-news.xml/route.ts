@@ -61,7 +61,7 @@ export async function GET() {
         });
       }
 
-      if (reachedOlderThanWindow || !payload.nextCursor) break;
+      if (reachedOlderThanWindow || !payload.nextCursor || entries.length >= 1000) break;
       cursor = payload.nextCursor;
     }
   } catch {
@@ -69,6 +69,9 @@ export async function GET() {
   }
 
   return new Response(buildNewsSitemap(entries), {
-    headers: { "content-type": "application/xml; charset=utf-8" },
+    headers: {
+      "content-type": "application/xml; charset=utf-8",
+      "cache-control": "public, max-age=180, s-maxage=300, stale-while-revalidate=600",
+    },
   });
 }

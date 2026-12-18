@@ -5,6 +5,31 @@
  */
 
 const VIETNAMESE_ACCENT_REGEX = /[àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ]/i;
+const FOREIGN_SCRIPT_ARTIFACT_REGEX = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]/g;
+
+/**
+ * Post-Generation Quality Gate: phát hiện lỗi lạc ký tự Hán/Nhật/Hàn/Ả Rập/Nga (thường gặp ở model nhỏ như qwen2.5:3b)
+ * hoặc ký tự hỏng U+FFFD trước khi cho phép xuất bản tự động.
+ */
+export function validateVietnameseQuality(built) {
+  const combined = `${built?.title || ""} ${built?.summary || ""} ${built?.body || ""}`;
+  const foreignMatches = combined.match(FOREIGN_SCRIPT_ARTIFACT_REGEX) || [];
+  if (foreignMatches.length > 0) {
+    return {
+      ok: false,
+      reason: `foreign_script_artifacts(${foreignMatches.length}): ${foreignMatches.slice(0, 5).join(",")}`,
+    };
+  }
+  if (!isVietnameseText(built?.title || "") || !isVietnameseText(built?.summary || "")) {
+    return { ok: false, reason: "missing_vietnamese_diacritics" };
+  }
+  return { ok: true };
+}
+
+export function stripForeignScriptArtifacts(text) {
+  if (!text) return "";
+  return text.replace(FOREIGN_SCRIPT_ARTIFACT_REGEX, "").replace(/\s{2,}/g, " ").trim();
+}
 
 export function isVietnameseText(text) {
   if (!text) return false;
@@ -46,7 +71,8 @@ QUY TẮC BẮT BUỘC:
 1. NGÔN NGỮ: 100% tiếng Việt tự nhiên, chuẩn mực báo chí hiện đại.
 2. SAPO (summary): Viết Sapo báo chí 2-4 câu hoàn chỉnh phản ánh đúng bản chất sự việc.
 3. THÂN BÀI (body): Viết bài phân tích có cấu trúc rõ ràng với các tiêu đề mục H2 (## ...).
-4. TIÊU ĐỀ (title): Viết tiêu đề báo chí tiếng Việt hấp dẫn, sắc bén, không giật tít.
+4. TIÊU ĐỀ (title): Viết tiêu đề báo chí tiếng Việt hấp dẫn, sắc bén, dịch chuẩn thuật ngữ quân sự/công nghệ/tài chính, không giật tít.
+5. SẠCH KÝ TỰ: TUYỆT ĐỐI KHÔNG chèn bất kỳ ký tự chữ Hán (CJK), tiếng Nhật, tiếng Hàn, tiếng Ả Rập hay tiếng Nga nào vào bài tiếng Việt.
 
 CHỈ TRẢ VỀ DUY NHẤT 1 ĐỐI TƯỢNG JSON HỢP LỆ (không kèm markdown code block \`\`\`json):
 {
@@ -243,7 +269,11 @@ HÃY DỊCH VÀ VIẾT LẠI HOÀN CHỈNH THÀNH 100% TIẾNG VIỆT CHUẨN B�
       const result = await callOllama(ollamaUrl, ollamaModel, inputPrompt);
       if (result && result.title && result.summary) {
         const built = buildJournalisticArticle(result.title, result.summary, result.body || result.summary, sourceName, sourceUrl);
-        return { ...built, usedAi: true, provider: `ollama:${ollamaModel}` };
+        const qCheck = validateVietnameseQuality(built);
+        if (qCheck.ok) {
+          return { ...built, usedAi: true, provider: `ollama:${ollamaModel}` };
+        }
+        console.warn(`[Synthesizer] Ollama (${ollamaModel}) failed Quality Gate (${qCheck.reason}). Escalating to Gemini...`);
       }
     } catch (err) {
       console.warn(`[Synthesizer] Ollama (${ollamaModel}) failed: ${err.message}. Falling back to Gemini...`);
@@ -257,7 +287,19 @@ HÃY DỊCH VÀ VIẾT LẠI HOÀN CHỈNH THÀNH 100% TIẾNG VIỆT CHUẨN B�
       const result = await callGemini(apiKey, inputPrompt);
       if (result && result.title && result.summary) {
         const built = buildJournalisticArticle(result.title, result.summary, result.body || result.summary, sourceName, sourceUrl);
-        return { ...built, usedAi: true, provider: "gemini:gemini-2.5-flash" };
+        const qCheck = validateVietnameseQuality(built);
+        if (qCheck.ok) {
+          return { ...built, usedAi: true, provider: "gemini:gemini-2.5-flash" };
+        }
+        console.warn(`[Synthesizer] Gemini output sanitized after Quality Gate warning (${qCheck.reason}).`);
+        return {
+          ...built,
+          title: stripForeignScriptArtifacts(built.title),
+          summary: stripForeignScriptArtifacts(built.summary),
+          body: stripForeignScriptArtifacts(built.body),
+          usedAi: false,
+          provider: "gemini:sanitized-draft",
+        };
       }
     } catch (err) {
       console.warn(`[Synthesizer] Gemini API call failed: ${err.message}. Falling back to GTX...`);

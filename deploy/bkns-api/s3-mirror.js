@@ -119,21 +119,42 @@ export async function mirrorImageToMinio(rawUrl, options = {}) {
   if (!options.force && !shouldMirrorImageUrl(cleanUrl)) return cleanUrl;
 
   try {
-    // Request resized Wired image before mirroring to save bandwidth/storage
+    // Upgrade low-res newsroom thumbnails (e.g. BBC 240px) to Discover-ready >= 1024px before mirroring
     let fetchUrl = cleanUrl;
     if (fetchUrl.includes("media.wired.com/photos/") && fetchUrl.includes("/master/pass/")) {
-      fetchUrl = fetchUrl.replace("/master/pass/", "/master/w_800,c_limit/");
+      fetchUrl = fetchUrl.replace("/master/pass/", "/master/w_1200,c_limit/");
+    } else if (fetchUrl.includes("ichef.bbci.co.uk/ace/standard/")) {
+      fetchUrl = fetchUrl.replace(/\/ace\/standard\/(?:240|320|480|624)\//i, "/ace/standard/1024/");
+    } else if (fetchUrl.includes("ichef.bbci.co.uk/news/")) {
+      fetchUrl = fetchUrl.replace(/\/news\/(?:240|320|480|624)\//i, "/news/1024/");
     }
 
-    const res = await fetch(fetchUrl, {
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-      },
-      signal: AbortSignal.timeout(10000),
-    });
+    const sourceOrigin = (() => {
+      try {
+        return new URL(fetchUrl).origin + "/";
+      } catch {
+        return undefined;
+      }
+    })();
 
-    if (!res.ok) return cleanUrl;
+    let res = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        res = await fetch(fetchUrl, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            ...(sourceOrigin ? { Referer: sourceOrigin } : {}),
+          },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (res.ok) break;
+      } catch {
+        if (attempt === 1) return cleanUrl;
+      }
+    }
+
+    if (!res || !res.ok) return cleanUrl;
 
     const contentType = res.headers.get("content-type") || "image/jpeg";
     if (!contentType.startsWith("image/")) return cleanUrl;

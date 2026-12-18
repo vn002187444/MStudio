@@ -208,7 +208,7 @@ export async function generateMetadata({
         : preferredTitle;
   const description = cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle).slice(0, 200);
   const canonical = resolveCanonicalUrl(origin, article, slug);
-  const imageUrl = article.ogImageUrl || article.heroImageUrl;
+  const imageUrl = article.ogImageUrl || article.heroImageUrl || `${origin}/opengraph-image`;
 
   return {
     title,
@@ -239,6 +239,9 @@ function normalizeArticleText(raw?: string, articleTitle?: string): string {
   let text = normalizeMarkdownBody(raw, articleTitle);
   if (!text) return "";
 
+  // Loại bỏ ký tự Hán/Nhật/Hàn/Ả Rập/U+FFFD lạc từ các bài cũ và tách heading ## nội dòng thành block riêng
+  text = text.replace(/[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+/g, "");
+  text = text.replace(/([^\n#])\s+(#{2,4}\s+)/g, "$1\n\n$2");
   text = text.replace(/([^\n])\n(#{2,4}\s+[^\n]+)/g, "$1\n\n$2");
   text = text.replace(/(#{2,4}\s+[^\n]+)\n([^\n])/g, "$1\n\n$2");
   text = text.replace(/([^\n])\n([-*]\s+[^\n]+)/g, "$1\n\n$2");

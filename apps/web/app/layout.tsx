@@ -1,6 +1,14 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { siteOrigin } from "../lib/seo";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: "cover",
+  themeColor: "#07080B",
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteOrigin()),
@@ -41,12 +49,12 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         />
         <link rel="apple-touch-icon" href="/favicon.svg" />
         <link rel="manifest" href="/site.webmanifest" />
-        <meta name="theme-color" content="#07080B" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5, viewport-fit=cover" />
 
         {/* Preconnect & DNS-Prefetch for Core Origins */}
+        <link rel="alternate" type="application/rss+xml" title="MStudio Channel RSS" href="/feed.xml" />
+        <link rel="preconnect" href="https://s3.minds.io.vn" crossOrigin="anonymous" />
         <link rel="preconnect" href="https://api-mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://api.mstudio.minds.io.vn" />
         <link rel="dns-prefetch" href="https://images.unsplash.com" />
@@ -63,6 +71,39 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
                     href_matches: "/bai-viet/*",
                   },
                   eagerness: "moderate",
+                },
+              ],
+            }),
+          }}
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify({
+              "@context": "https://schema.org",
+              "@graph": [
+                {
+                  "@type": "NewsMediaOrganization",
+                  "@id": `${siteOrigin()}/#organization`,
+                  name: "MStudio Channel",
+                  url: siteOrigin(),
+                  logo: {
+                    "@type": "ImageObject",
+                    url: `${siteOrigin()}/favicon.svg`,
+                  },
+                },
+                {
+                  "@type": "WebSite",
+                  "@id": `${siteOrigin()}/#website`,
+                  url: siteOrigin(),
+                  name: "MStudio Channel",
+                  inLanguage: "vi-VN",
+                  publisher: { "@id": `${siteOrigin()}/#organization` },
+                  potentialAction: {
+                    "@type": "SearchAction",
+                    target: `${siteOrigin()}/search?q={search_term_string}`,
+                    "query-input": "required name=search_term_string",
+                  },
                 },
               ],
             }),
