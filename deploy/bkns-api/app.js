@@ -62,6 +62,9 @@ const env = {
   RAW_BUCKET: null,
   EVENTS_QUEUE: null,
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || "",
+  CMS_ADMIN_PASSWORD_SHA256: process.env.CMS_ADMIN_PASSWORD_SHA256 || "",
+  OLLAMA_URL: process.env.OLLAMA_URL || "",
+  OLLAMA_MODEL: process.env.OLLAMA_MODEL || "qwen2.5:3b",
 };
 
 const AUTOSEO_SECRET = (process.env.AUTOSEO_PARTNER_SECRET || "").trim();
