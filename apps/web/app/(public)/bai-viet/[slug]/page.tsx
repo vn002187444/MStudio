@@ -207,7 +207,7 @@ export async function generateMetadata({
         ? `${preferredTitle} | MStudio`
         : preferredTitle;
   const description = stripForeignArtifacts(
-    cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle)
+    stripAiMetaChatter(cleanMetaDescription(article.metaDescription || article.summary || cleanedArticleTitle))
   ).slice(0, 200);
   const canonical = resolveCanonicalUrl(origin, article, slug);
   const imageUrl = article.ogImageUrl || article.heroImageUrl || `${origin}/opengraph-image`;
@@ -248,6 +248,36 @@ function stripForeignArtifacts(raw?: string): string {
     .trim();
 }
 
+const AI_META_CHATTER_LINE_PATTERNS: RegExp[] = [
+  /^(?:lưu ý|ghi chú|chú thích)?\s*[:\-–]?\s*(?:đây là|dưới đây là|trên đây là)\s+(?:một\s+)?(?:phiên bản|bản|bài viết|bản dịch|nội dung|bản tóm tắt)?\s*(?:markdown|html|json|bài báo|bài viết)?\s*(?:theo yêu cầu|đã được (?:biên tập|viết lại|dịch|chuẩn hóa|hoàn thiện|tối ưu)|bao gồm tiêu đề|dành cho bạn|hoàn chỉnh theo chuẩn)/iu,
+  /^(?:meta\s*description|mô tả meta|seo\s*meta)\s*(?:rõ ý chính|của bài viết|đã được cung cấp|gợi ý)?\s*(?:[:\-–]|đã được|rõ ý chính)/iu,
+  /^(?:hy vọng|mong rằng)\s+(?:bài viết|bản dịch|nội dung|thông tin)\s+(?:này\s+)?(?:sẽ\s+)?(?:hữu ích|đáp ứng|giúp ích|phù hợp)/iu,
+  /^(?:nếu bạn cần|nếu muốn|vui lòng cho tôi biết nếu bạn muốn)\s+(?:tôi\s+)?(?:chỉnh sửa|bổ sung|viết lại|thay đổi|mở rộng|dịch thêm)/iu,
+  /^(?:tôi đã|mình đã)\s+(?:hoàn thành|viết lại|dịch|biên tập|tạo|chuyển đổi)\s+(?:bài viết|bản dịch|nội dung|phiên bản markdown)/iu,
+  /^(?:here(?:'s| is)|below is)\s+(?:the\s+|a\s+)?(?:requested\s+|rewritten\s+|translated\s+)?(?:markdown|html|json|article|version|summary)\b/i,
+  /^(?:note|disclaimer)\s*:\s*(?:this is|i have|the above is)\s+(?:a\s+)?(?:markdown|translated|rewritten|ai-generated)/i,
+  /^(?:i hope this|let me know if you(?:'d| would) like|feel free to ask if you need)\b/i,
+];
+
+const AI_META_CHATTER_INLINE_TAIL_REGEX = /(?:\s+|\n+)(?:(?:Đây là|Dưới đây là|Trên đây là)\s+(?:một\s+)?phiên bản Markdown theo yêu cầu[\s\S]*$|Meta\s*description\s+rõ ý chính của bài viết[\s\S]*$|Hy vọng bài viết này\s+(?:sẽ\s+)?hữu ích[\s\S]*$|Nếu bạn cần tôi chỉnh sửa thêm[\s\S]*$)/iu;
+
+function stripAiMetaChatter(raw?: string): string {
+  if (!raw) return "";
+  const paragraphs = raw.replace(/\r\n/g, "\n").split(/\n{2,}/);
+  const cleaned: string[] = [];
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) continue;
+    const probe = trimmed.replace(/^[>*_\s~`]+/, "").replace(/[*_~`]+$/, "").trim();
+    if (probe.length <= 650 && AI_META_CHATTER_LINE_PATTERNS.some((re) => re.test(probe))) {
+      continue;
+    }
+    const withoutTail = trimmed.replace(AI_META_CHATTER_INLINE_TAIL_REGEX, "").trim();
+    if (withoutTail) cleaned.push(withoutTail);
+  }
+  return cleaned.join("\n\n");
+}
+
 function normalizeArticleText(raw?: string, articleTitle?: string): string {
   if (!raw) return "";
   let text = normalizeMarkdownBody(raw, articleTitle);
@@ -263,6 +293,7 @@ function normalizeArticleText(raw?: string, articleTitle?: string): string {
   text = text.replace(/(#{2,4}\s+[^\n]+)\n([^\n])/g, "$1\n\n$2");
   text = text.replace(/([^\n])\n([-*]\s+[^\n]+)/g, "$1\n\n$2");
   text = text.replace(/^(#{2,4})\s+(?:#{1,4}\s+)+/gm, "$1 ");
+  text = stripAiMetaChatter(text);
   return text;
 }
 

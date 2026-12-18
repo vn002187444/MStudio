@@ -73,6 +73,7 @@ QUY TẮC BẮT BUỘC:
 3. THÂN BÀI (body): Viết bài phân tích có cấu trúc rõ ràng với các tiêu đề mục H2 (## ...).
 4. TIÊU ĐỀ (title): Viết tiêu đề báo chí tiếng Việt hấp dẫn, sắc bén, dịch chuẩn thuật ngữ quân sự/công nghệ/tài chính, không giật tít.
 5. SẠCH KÝ TỰ: TUYỆT ĐỐI KHÔNG chèn bất kỳ ký tự chữ Hán (CJK), tiếng Nhật, tiếng Hàn, tiếng Ả Rập hay tiếng Nga nào vào bài tiếng Việt.
+6. KHÔNG LỜI BÌNH TRỢ LÝ: TUYỆT ĐỐI KHÔNG chèn lời mở đầu, lời kết hay ghi chú meta của AI (như "Đây là một phiên bản Markdown theo yêu cầu...", "Meta description...", "Hy vọng bài viết này hữu ích...", "Dưới đây là bài viết...").
 
 CHỈ TRẢ VỀ DUY NHẤT 1 ĐỐI TƯỢNG JSON HỢP LỆ (không kèm markdown code block \`\`\`json):
 {
@@ -193,21 +194,52 @@ function stripTrailingSource(title) {
     .trim();
 }
 
+const AI_META_CHATTER_LINE_PATTERNS = [
+  /^(?:lưu ý|ghi chú|chú thích)?\s*[:\-–]?\s*(?:đây là|dưới đây là|trên đây là)\s+(?:một\s+)?(?:phiên bản|bản|bài viết|bản dịch|nội dung|bản tóm tắt)?\s*(?:markdown|html|json|bài báo|bài viết)?\s*(?:theo yêu cầu|đã được (?:biên tập|viết lại|dịch|chuẩn hóa|hoàn thiện|tối ưu)|bao gồm tiêu đề|dành cho bạn|hoàn chỉnh theo chuẩn)/iu,
+  /^(?:meta\s*description|mô tả meta|seo\s*meta)\s*(?:rõ ý chính|của bài viết|đã được cung cấp|gợi ý)?\s*(?:[:\-–]|đã được|rõ ý chính)/iu,
+  /^(?:hy vọng|mong rằng)\s+(?:bài viết|bản dịch|nội dung|thông tin)\s+(?:này\s+)?(?:sẽ\s+)?(?:hữu ích|đáp ứng|giúp ích|phù hợp)/iu,
+  /^(?:nếu bạn cần|nếu muốn|vui lòng cho tôi biết nếu bạn muốn)\s+(?:tôi\s+)?(?:chỉnh sửa|bổ sung|viết lại|thay đổi|mở rộng|dịch thêm)/iu,
+  /^(?:tôi đã|mình đã)\s+(?:hoàn thành|viết lại|dịch|biên tập|tạo|chuyển đổi)\s+(?:bài viết|bản dịch|nội dung|phiên bản markdown)/iu,
+  /^(?:here(?:'s| is)|below is)\s+(?:the\s+|a\s+)?(?:requested\s+|rewritten\s+|translated\s+)?(?:markdown|html|json|article|version|summary)\b/i,
+  /^(?:note|disclaimer)\s*:\s*(?:this is|i have|the above is)\s+(?:a\s+)?(?:markdown|translated|rewritten|ai-generated)/i,
+  /^(?:i hope this|let me know if you(?:'d| would) like|feel free to ask if you need)\b/i
+];
+
+const AI_META_CHATTER_INLINE_TAIL_REGEX = /(?:\s+|\n+)(?:(?:Đây là|Dưới đây là|Trên đây là)\s+(?:một\s+)?phiên bản Markdown theo yêu cầu[\s\S]*$|Meta\s*description\s+rõ ý chính của bài viết[\s\S]*$|Hy vọng bài viết này\s+(?:sẽ\s+)?hữu ích[\s\S]*$|Nếu bạn cần tôi chỉnh sửa thêm[\s\S]*$)/iu;
+
+export function stripAiMetaChatter(raw) {
+  if (!raw) return "";
+  const paragraphs = String(raw).replace(/\r\n/g, "\n").split(/\n{2,}/);
+  const cleaned = [];
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) continue;
+    const probe = trimmed.replace(/^[>*_\s~`]+/, "").replace(/[*_~`]+$/, "").trim();
+    if (probe.length <= 650 && AI_META_CHATTER_LINE_PATTERNS.some((re) => re.test(probe))) {
+      continue;
+    }
+    const withoutTail = trimmed.replace(AI_META_CHATTER_INLINE_TAIL_REGEX, "").trim();
+    if (withoutTail) cleaned.push(withoutTail);
+  }
+  return cleaned.join("\n\n");
+}
+
 /**
  * Build professional MStudio Journalistic Article from translated components
  */
 function buildJournalisticArticle(titleVi, summaryVi, bodyVi, sourceName, sourceUrl) {
   const cleanTitle = stripTrailingSource(sanitizePlainText(titleVi));
 
-  // Format executive Sapo without mid-word truncation
-  let sapo = truncateCleanly(sanitizePlainText(summaryVi || cleanTitle), 280);
+  // Format executive Sapo without mid-word truncation or AI meta-chatter
+  const cleanSummaryInput = stripAiMetaChatter(summaryVi || "") || cleanTitle;
+  let sapo = truncateCleanly(sanitizePlainText(cleanSummaryInput), 280);
   if (sapo && !/[.!?…]$/.test(sapo)) {
     sapo += ".";
   }
 
-  // Format body cleanly without robotic boilerplate or duplicate paragraphs
+  // Format body cleanly without robotic boilerplate, AI meta-chatter, or duplicate paragraphs
   const seenParas = new Set();
-  let structuredBody = (bodyVi || "")
+  let structuredBody = stripAiMetaChatter(bodyVi || "")
     .split(/\n{2,}/)
     .map((p) => {
       const trimmed = p.trim();
