@@ -4,6 +4,8 @@ import { cors } from "hono/cors";
 import {
   countArticlesByStatus,
   createArticle,
+  createSession,
+  type Role,
   addRevision,
   createStory,
   createFeed,
@@ -299,22 +301,13 @@ function timingSafeEqualHex(a: string, b: string): boolean {
   return diff === 0;
 }
 
-async function issueDynamicSession(db: D1Database, userId: string): Promise<{ token: string; expiresAt: string }> {
-  const rawBytes = new Uint8Array(32);
-  crypto.getRandomValues(rawBytes);
-  const token = Array.from(rawBytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  const tokenHash = await sha256Hex(token);
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  await db
-    .prepare(
-      `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-    )
-    .bind(crypto.randomUUID(), userId, tokenHash, expiresAt, now.toISOString())
-    .run();
+async function issueDynamicSession(
+  db: D1Database,
+  userId: string,
+  role: Role = "admin",
+): Promise<{ token: string; expiresAt: string }> {
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const { token } = await createSession(db, { userId, role, expiresAt });
   return { token, expiresAt };
 }
 
@@ -333,13 +326,20 @@ app.post("/auth/pin", async (c) => {
   if (!timingSafeEqualHex(givenHash, expectedHash)) {
     return c.json({ error: { code: "INVALID_PIN", message: "Mã PIN không chính xác" } }, 401);
   }
-  const adminUser = await c.env.DB.prepare(
-    "SELECT id, email, role, display_name FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
-  ).first<{ id: string; email: string; role: string; display_name: string }>();
+  let adminUser: { id: string; email: string; role: string; display_name?: string | null } | null = null;
+  try {
+    adminUser = await c.env.DB.prepare(
+      "SELECT id, email, role, display_name FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
+    ).first<{ id: string; email: string; role: string; display_name?: string | null }>();
+  } catch {
+    adminUser = await c.env.DB.prepare(
+      "SELECT id, email, role FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
+    ).first<{ id: string; email: string; role: string }>();
+  }
   if (!adminUser) {
     return c.json({ error: { code: "ADMIN_NOT_PROVISIONED", message: "Chưa khởi tạo tài khoản quản trị" } }, 500);
   }
-  const session = await issueDynamicSession(c.env.DB, adminUser.id);
+  const session = await issueDynamicSession(c.env.DB, adminUser.id, adminUser.role as Role);
   return c.json({
     ok: true,
     user: { id: adminUser.id, name: adminUser.display_name || adminUser.email, email: adminUser.email, role: adminUser.role },
@@ -356,9 +356,23 @@ app.post("/auth/login", async (c) => {
     return c.json({ error: { code: "VALIDATION_FAILED", message: "Vui lòng nhập email và mật khẩu" } }, 400);
   }
 
-  const user = await c.env.DB.prepare(
-    "SELECT id, email, role, display_name, password_hash FROM users WHERE LOWER(email) = ? LIMIT 1"
-  ).bind(email).first<{ id: string; email: string; role: string; display_name: string; password_hash?: string | null }>();
+  type LoginUserRow = {
+    id: string;
+    email: string;
+    role: string;
+    display_name?: string | null;
+    password_hash?: string | null;
+  };
+  let user: LoginUserRow | null = null;
+  try {
+    user = await c.env.DB.prepare(
+      "SELECT id, email, role, display_name, password_hash FROM users WHERE LOWER(email) = ? LIMIT 1"
+    ).bind(email).first<LoginUserRow>();
+  } catch {
+    user = await c.env.DB.prepare(
+      "SELECT id, email, role FROM users WHERE LOWER(email) = ? LIMIT 1"
+    ).bind(email).first<LoginUserRow>();
+  }
 
   const submittedHash = await sha256Hex(password);
   const envAdminHash = (c.env as unknown as { CMS_ADMIN_PASSWORD_SHA256?: string }).CMS_ADMIN_PASSWORD_SHA256?.trim().toLowerCase();
@@ -368,7 +382,7 @@ app.post("/auth/login", async (c) => {
     return c.json({ error: { code: "INVALID_CREDENTIALS", message: "Tài khoản hoặc mật khẩu không đúng" } }, 401);
   }
 
-  const session = await issueDynamicSession(c.env.DB, user.id);
+  const session = await issueDynamicSession(c.env.DB, user.id, user.role as Role);
   return c.json({
     ok: true,
     user: { id: user.id, name: user.display_name || user.email, email: user.email, role: user.role },

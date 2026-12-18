@@ -1257,6 +1257,22 @@ async function getEditorialDecision(db, rawItemId) {
 __name(getEditorialDecision, "getEditorialDecision");
 
 // node_modules/@mstudio/db/src/repositories/auth.ts
+var ROLES = [
+  "admin",
+  "editor",
+  "reviewer",
+  "seo",
+  "analyst"
+];
+function generateToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(
+    bytes,
+    (byte) => byte.toString(16).padStart(2, "0")
+  ).join("");
+}
+__name(generateToken, "generateToken");
 async function hashToken(token) {
   const digest = await crypto.subtle.digest(
     "SHA-256",
@@ -1268,6 +1284,27 @@ async function hashToken(token) {
   ).join("");
 }
 __name(hashToken, "hashToken");
+async function createSession(db, input2) {
+  if (!ROLES.includes(input2.role)) {
+    throw new Error(`invalid role: ${input2.role}`);
+  }
+  const token = generateToken();
+  const tokenHash = await hashToken(token);
+  await db.prepare(
+    `INSERT INTO sessions (token_hash, user_id, role, expires_at)
+       VALUES (?, ?, ?, ?)`
+  ).bind(tokenHash, input2.userId, input2.role, input2.expiresAt).run();
+  return {
+    token,
+    session: {
+      tokenHash,
+      userId: input2.userId,
+      role: input2.role,
+      expiresAt: input2.expiresAt
+    }
+  };
+}
+__name(createSession, "createSession");
 async function verifySession(db, token, now = (/* @__PURE__ */ new Date()).toISOString()) {
   const tokenHash = await hashToken(token);
   const row = await db.prepare(
@@ -26216,17 +26253,9 @@ function timingSafeEqualHex(a, b) {
   return diff === 0;
 }
 __name(timingSafeEqualHex, "timingSafeEqualHex");
-async function issueDynamicSession(db, userId) {
-  const rawBytes = new Uint8Array(32);
-  crypto.getRandomValues(rawBytes);
-  const token = Array.from(rawBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
-  const tokenHash = await sha256Hex(token);
-  const now = /* @__PURE__ */ new Date();
-  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1e3).toISOString();
-  await db.prepare(
-    `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?)`
-  ).bind(crypto.randomUUID(), userId, tokenHash, expiresAt, now.toISOString()).run();
+async function issueDynamicSession(db, userId, role = "admin") {
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1e3).toISOString();
+  const { token } = await createSession(db, { userId, role, expiresAt });
   return { token, expiresAt };
 }
 __name(issueDynamicSession, "issueDynamicSession");
@@ -26244,13 +26273,20 @@ app.post("/auth/pin", async (c) => {
   if (!timingSafeEqualHex(givenHash, expectedHash)) {
     return c.json({ error: { code: "INVALID_PIN", message: "M\xE3 PIN kh\xF4ng ch\xEDnh x\xE1c" } }, 401);
   }
-  const adminUser = await c.env.DB.prepare(
-    "SELECT id, email, role, display_name FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
-  ).first();
+  let adminUser = null;
+  try {
+    adminUser = await c.env.DB.prepare(
+      "SELECT id, email, role, display_name FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
+    ).first();
+  } catch {
+    adminUser = await c.env.DB.prepare(
+      "SELECT id, email, role FROM users WHERE role = 'admin' ORDER BY created_at ASC LIMIT 1"
+    ).first();
+  }
   if (!adminUser) {
     return c.json({ error: { code: "ADMIN_NOT_PROVISIONED", message: "Ch\u01B0a kh\u1EDFi t\u1EA1o t\xE0i kho\u1EA3n qu\u1EA3n tr\u1ECB" } }, 500);
   }
-  const session = await issueDynamicSession(c.env.DB, adminUser.id);
+  const session = await issueDynamicSession(c.env.DB, adminUser.id, adminUser.role);
   return c.json({
     ok: true,
     user: { id: adminUser.id, name: adminUser.display_name || adminUser.email, email: adminUser.email, role: adminUser.role },
@@ -26265,16 +26301,23 @@ app.post("/auth/login", async (c) => {
   if (!email3 || !password) {
     return c.json({ error: { code: "VALIDATION_FAILED", message: "Vui l\xF2ng nh\u1EADp email v\xE0 m\u1EADt kh\u1EA9u" } }, 400);
   }
-  const user = await c.env.DB.prepare(
-    "SELECT id, email, role, display_name, password_hash FROM users WHERE LOWER(email) = ? LIMIT 1"
-  ).bind(email3).first();
+  let user = null;
+  try {
+    user = await c.env.DB.prepare(
+      "SELECT id, email, role, display_name, password_hash FROM users WHERE LOWER(email) = ? LIMIT 1"
+    ).bind(email3).first();
+  } catch {
+    user = await c.env.DB.prepare(
+      "SELECT id, email, role FROM users WHERE LOWER(email) = ? LIMIT 1"
+    ).bind(email3).first();
+  }
   const submittedHash = await sha256Hex(password);
   const envAdminHash = c.env.CMS_ADMIN_PASSWORD_SHA256?.trim().toLowerCase();
   const storedHash = user?.password_hash?.trim().toLowerCase() || (user?.role === "admin" ? envAdminHash : void 0);
   if (!user || !storedHash || !timingSafeEqualHex(submittedHash, storedHash)) {
     return c.json({ error: { code: "INVALID_CREDENTIALS", message: "T\xE0i kho\u1EA3n ho\u1EB7c m\u1EADt kh\u1EA9u kh\xF4ng \u0111\xFAng" } }, 401);
   }
-  const session = await issueDynamicSession(c.env.DB, user.id);
+  const session = await issueDynamicSession(c.env.DB, user.id, user.role);
   return c.json({
     ok: true,
     user: { id: user.id, name: user.display_name || user.email, email: user.email, role: user.role },

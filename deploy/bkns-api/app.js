@@ -137,6 +137,13 @@ function ensureAutoSeoTable() {
     CREATE INDEX IF NOT EXISTS idx_autoseo_articles_slug ON autoseo_articles(slug);
     CREATE INDEX IF NOT EXISTS idx_autoseo_articles_created_at ON autoseo_articles(created_at);
   `);
+  for (const col of ["display_name TEXT", "password_hash TEXT"]) {
+    try {
+      sqlite.exec(`ALTER TABLE users ADD COLUMN ${col}`);
+    } catch {
+      // Column already exists or users table not yet initialized
+    }
+  }
 }
 
 const CATEGORY_ALIAS_MAP = {
