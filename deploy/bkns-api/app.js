@@ -21,6 +21,14 @@ const sqlite = new DatabaseSync(dbPath);
 sqlite.exec("PRAGMA busy_timeout = 5000;");
 const d1 = createD1Adapter(sqlite);
 
+// Apply idempotent core-schema migrations at boot so the first publish after a
+// release does not fail on missing Wave 3 rich-html columns.
+try {
+  ensureArticlesRichColumns();
+} catch (bootMigrateErr) {
+  console.warn("[migrate] boot articles migration skipped:", bootMigrateErr.message);
+}
+
 function statFileBytes(filePath) {
   try {
     return fs.statSync(filePath).size;
@@ -159,6 +167,44 @@ function ensureAutoSeoTable() {
     } catch {
       // Column already exists or users table not yet initialized
     }
+  }
+  ensureArticlesRichColumns();
+}
+
+// Core `articles` table rich-html columns (migration 0019). The base schema is
+// created by 0001_v1.sql and is not re-run on BKNS, so apply the same six
+// idempotent ADD COLUMNs here. Never drops or rebuilds the table.
+function ensureArticlesRichColumns() {
+  let existing = new Set();
+  try {
+    existing = new Set(sqlite.prepare("PRAGMA table_info(articles)").all().map((c) => c.name));
+  } catch {
+    // articles table not initialized yet; ensureAutoSeoTable callers run after core schema exists.
+    return;
+  }
+  const articleCols = [
+    "render_mode TEXT NOT NULL DEFAULT 'MARKDOWN'",
+    "raw_html_url TEXT",
+    "source_origin TEXT NOT NULL DEFAULT 'INTERNATIONAL'",
+    "sources_json TEXT NOT NULL DEFAULT '[]'",
+    "takeaways_json TEXT NOT NULL DEFAULT '[]'",
+    "faqs_json TEXT NOT NULL DEFAULT '[]'",
+  ];
+  for (const col of articleCols) {
+    const name = col.split(/\s+/)[0];
+    if (existing.has(name)) continue;
+    try {
+      sqlite.exec(`ALTER TABLE articles ADD COLUMN ${col}`);
+      console.log(`[migrate] articles: added column ${name}`);
+    } catch (err) {
+      // Duplicate column (race) or table absent; safe to ignore.
+      console.warn(`[migrate] articles skip ${name}: ${err.message}`);
+    }
+  }
+  try {
+    sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_articles_render_source ON articles (category_slug, source_origin, updated_at DESC)`);
+  } catch (err) {
+    console.warn(`[migrate] articles index skip: ${err.message}`);
   }
 }
 
