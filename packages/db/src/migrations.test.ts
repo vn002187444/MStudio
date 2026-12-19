@@ -62,6 +62,7 @@ test("migrations create the documented hot-query indexes", async () => {
       "idx_articles_breaking",
       "idx_articles_category_status",
       "idx_articles_category_status_updated_id",
+      "idx_articles_render_source",
       "idx_articles_slug",
       "idx_articles_status_updated_id",
       "idx_articles_story_status",
