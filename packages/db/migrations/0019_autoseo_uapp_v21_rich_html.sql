@@ -10,4 +10,4 @@ ALTER TABLE articles ADD COLUMN takeaways_json TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE articles ADD COLUMN faqs_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE INDEX IF NOT EXISTS idx_articles_render_source
-  ON articles (category_id, source_origin, published_at DESC);
+  ON articles (category_slug, source_origin, updated_at DESC);
