@@ -137,6 +137,22 @@ function ensureAutoSeoTable() {
     CREATE INDEX IF NOT EXISTS idx_autoseo_articles_slug ON autoseo_articles(slug);
     CREATE INDEX IF NOT EXISTS idx_autoseo_articles_created_at ON autoseo_articles(created_at);
   `);
+  // Wave 3 / UAPP v2.1 rich-html columns (idempotent: ALTER ADD COLUMN, never drop/rebuild)
+  for (const col of [
+    "render_mode TEXT NOT NULL DEFAULT 'MARKDOWN'",
+    "raw_html_url TEXT",
+    "source_origin TEXT NOT NULL DEFAULT 'INTERNATIONAL'",
+    "sources_json TEXT NOT NULL DEFAULT '[]'",
+    "takeaways_json TEXT NOT NULL DEFAULT '[]'",
+    "faqs_json TEXT NOT NULL DEFAULT '[]'",
+    "canonical_url TEXT",
+  ]) {
+    try {
+      sqlite.exec(`ALTER TABLE autoseo_articles ADD COLUMN ${col}`);
+    } catch {
+      // Column already exists
+    }
+  }
   for (const col of ["display_name TEXT", "password_hash TEXT"]) {
     try {
       sqlite.exec(`ALTER TABLE users ADD COLUMN ${col}`);
@@ -208,6 +224,119 @@ function normalizeCategorySlug(raw) {
   }
   const fallback = checkStmt.get("cong-nghe") || checkStmt.get("thoi-su") || sqlite.prepare("SELECT slug FROM categories LIMIT 1").get();
   return (fallback && fallback.slug) || "thoi-su";
+}
+
+// Wave 3 / UAPP v2.1: extract RICH_HTML magazine + provenance fields from an AutoSEO publish payload.
+function extractRichPublishFields(data) {
+  const renderMode = String(data.renderMode || data.render_mode || "MARKDOWN").trim().toUpperCase() === "RICH_HTML"
+    ? "RICH_HTML"
+    : "MARKDOWN";
+  const rawHtmlUrl = String(data.rawHtmlUrl || data.raw_html_url || "").trim() || null;
+  const sourceOrigin = String(data.sourceOrigin || data.source_origin || "INTERNATIONAL").trim().toUpperCase() || "INTERNATIONAL";
+  const canonicalUrl = String(data.canonicalUrl || data.canonical_url || "").trim() || null;
+
+  const toJsonArray = (val) => {
+    if (Array.isArray(val)) return JSON.stringify(val);
+    if (typeof val === "string" && val.trim()) {
+      try {
+        const parsed = JSON.parse(val);
+        return JSON.stringify(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        return JSON.stringify([val]);
+      }
+    }
+    return "[]";
+  };
+
+  return {
+    renderMode,
+    rawHtmlUrl,
+    sourceOrigin,
+    sourcesJson: toJsonArray(data.sources),
+    takeawaysJson: toJsonArray(data.takeaways ?? data.keyTakeaways),
+    faqsJson: toJsonArray(data.faq ?? data.faqs),
+    canonicalUrl,
+  };
+}
+
+// Only allow same-bucket MinIO object keys/URLs to be proxied; never fetch arbitrary hosts.
+function resolveMinioObjectUrl(rawUrl) {
+  const endpoint = (process.env.S3_ENDPOINT || "https://s3.minds.io.vn").replace(/\/+$/, "");
+  const bucket = process.env.S3_MEDIA_BUCKET || "mstudio-media";
+  if (!rawUrl) return null;
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    // Treat as an object key within the configured bucket
+    const key = String(rawUrl).replace(/^\/+/, "");
+    if (!key || key.includes("..")) return null;
+    return { url: `${endpoint}/${bucket}/${key}`, key };
+  }
+  const allowedHosts = [new URL(endpoint).host];
+  if (u.host !== allowedHosts[0]) return null;
+  const prefix = `/${bucket}/`;
+  if (!u.pathname.startsWith(prefix)) return null;
+  const key = decodeURIComponent(u.pathname.slice(prefix.length));
+  if (!key || key.includes("..")) return null;
+  return { url: u.toString(), key };
+}
+
+// SigV4-signed GET for a MinIO object (reuses the same credentials/signing scheme as s3-mirror.js).
+async function fetchMinioObject(objectUrl) {
+  const accessKey = (process.env.S3_ACCESS_KEY || "").trim();
+  const secretKey = (process.env.S3_SECRET_KEY || "").trim();
+  const region = process.env.S3_REGION || "us-east-1";
+  if (!accessKey || !secretKey) {
+    return { error: "S3 credentials not configured", status: 503 };
+  }
+  const u = new URL(objectUrl);
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const payloadHash = crypto.createHash("sha256").update("").digest("hex");
+
+  const canonicalHeaders =
+    `host:${u.host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const canonicalRequest = [
+    "GET",
+    u.pathname,
+    u.search.replace(/^\?/, ""),
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    crypto.createHash("sha256").update(canonicalRequest).digest("hex"),
+  ].join("\n");
+
+  const kDate = crypto.createHmac("sha256", `AWS4${secretKey}`).update(dateStamp).digest();
+  const kRegion = crypto.createHmac("sha256", kDate).update(region).digest();
+  const kService = crypto.createHmac("sha256", kRegion).update("s3").digest();
+  const signingKey = crypto.createHmac("sha256", kService).update("aws4_request").digest();
+  const signature = crypto.createHmac("sha256", signingKey).update(stringToSign).digest("hex");
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${accessKey}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const res = await fetch(objectUrl, {
+    method: "GET",
+    headers: {
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      Authorization: authorization,
+    },
+    signal: AbortSignal.timeout(20000),
+  });
+  return { res };
 }
 
 async function readJsonBody(req) {
@@ -378,6 +507,7 @@ const server = http.createServer(async (req, res) => {
         const metaDescription = cleanText(String(data.seo?.metaDescription || data.metaDescription || excerpt)).slice(0, 320);
         const schemaJsonLd = data.seo?.schemaJsonLd || data.schemaJsonLd ? JSON.stringify(data.seo?.schemaJsonLd || data.schemaJsonLd) : null;
         const publishedUrl = `https://mstudio.minds.io.vn/bai-viet/${slug}`;
+        const rich = extractRichPublishFields(data);
 
         // Upsert into MStudio's core schema (stories + articles + article_revisions)
         const existingArticle = sqlite.prepare("SELECT id, story_id, current_revision_id FROM articles WHERE slug = ? LIMIT 1").get(slug);
@@ -386,12 +516,12 @@ const server = http.createServer(async (req, res) => {
           const nextRevNum = (sqlite.prepare("SELECT COALESCE(MAX(revision_number),0)+1 AS n FROM article_revisions WHERE article_id=?").get(existingArticle.id)?.n) || 2;
           sqlite.prepare(`INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?,?,?,?,?,?,?)`)
             .run(revId, existingArticle.id, nextRevNum, title, contentMarkdown || contentHtml, excerpt, nowIso);
-          sqlite.prepare(`UPDATE articles SET status='published', current_revision_id=?, published_revision_id=?, publish_key=?, updated_at=?, category_slug=?, hero_image_url=?, meta_title=?, meta_description=?, canonical_url=?, og_image_url=? WHERE id=?`)
-            .run(revId, revId, `${existingArticle.id}:${revId}`, nowIso, categorySlug, featuredImage, metaTitle, metaDescription, publishedUrl, featuredImage, existingArticle.id);
+          sqlite.prepare(`UPDATE articles SET status='published', current_revision_id=?, published_revision_id=?, publish_key=?, updated_at=?, category_slug=?, hero_image_url=?, meta_title=?, meta_description=?, canonical_url=?, og_image_url=?, render_mode=?, raw_html_url=?, source_origin=?, sources_json=?, takeaways_json=?, faqs_json=? WHERE id=?`)
+            .run(revId, revId, `${existingArticle.id}:${revId}`, nowIso, categorySlug, featuredImage, metaTitle, metaDescription, rich.canonicalUrl || publishedUrl, featuredImage, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, existingArticle.id);
           sqlite.prepare(`UPDATE stories SET title=?, summary=?, updated_at=? WHERE id=?`).run(title, excerpt, nowIso, existingArticle.story_id);
           ensureAutoSeoTable();
-          sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?)`)
-            .run(`autoseo_${existingArticle.id}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso);
+          sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at,render_mode,raw_html_url,source_origin,sources_json,takeaways_json,faqs_json,canonical_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?,?,?,?,?,?,?,?)`)
+            .run(`autoseo_${existingArticle.id}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.canonicalUrl || publishedUrl);
           invalidateSitemapCache();
           return sendJson(res, 200, { success: true, articleId: existingArticle.id, publishedUrl, url: publishedUrl, slug, updated: true });
         }
@@ -402,14 +532,14 @@ const server = http.createServer(async (req, res) => {
         const publishKey = `${articleId}:${revId}`;
         sqlite.prepare(`INSERT INTO stories (id, title, summary, status, created_at, updated_at) VALUES (?,?,?, 'published', ?, ?)`)
           .run(storyId, title, excerpt, nowIso, nowIso);
-        sqlite.prepare(`INSERT INTO articles (id, story_id, status, current_revision_id, published_revision_id, publish_key, created_at, updated_at, slug, category_slug, hero_image_url, video_url, meta_title, meta_description, canonical_url, og_image_url, keywords, source_count, quality_score, is_breaking, is_trending) VALUES (?,?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, 90, 0, 0)`)
-          .run(articleId, storyId, revId, revId, publishKey, nowIso, nowIso, slug, categorySlug, featuredImage, metaTitle, metaDescription, publishedUrl, featuredImage, tags.join(", "));
+        sqlite.prepare(`INSERT INTO articles (id, story_id, status, current_revision_id, published_revision_id, publish_key, created_at, updated_at, slug, category_slug, hero_image_url, video_url, meta_title, meta_description, canonical_url, og_image_url, keywords, source_count, quality_score, is_breaking, is_trending, render_mode, raw_html_url, source_origin, sources_json, takeaways_json, faqs_json) VALUES (?,?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, 90, 0, 0, ?, ?, ?, ?, ?, ?)`)
+          .run(articleId, storyId, revId, revId, publishKey, nowIso, nowIso, slug, categorySlug, featuredImage, metaTitle, metaDescription, rich.canonicalUrl || publishedUrl, featuredImage, tags.join(", "), rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson);
         sqlite.prepare(`INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?,?,1,?,?,?,?)`)
           .run(revId, articleId, title, contentMarkdown || contentHtml, excerpt, nowIso);
 
         ensureAutoSeoTable();
-        sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?)`)
-          .run(`autoseo_${articleId}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso);
+        sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at,render_mode,raw_html_url,source_origin,sources_json,takeaways_json,faqs_json,canonical_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?,?,?,?,?,?,?,?)`)
+          .run(`autoseo_${articleId}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.canonicalUrl || publishedUrl);
 
         invalidateSitemapCache();
         return sendJson(res, 200, { success: true, articleId, publishedUrl, url: publishedUrl, slug, created: true });
@@ -427,6 +557,57 @@ const server = http.createServer(async (req, res) => {
       }
 
       return sendJson(res, 404, { success: false, error: `Unsupported action: ${action}` });
+    }
+
+    // Wave 3: RICH_HTML magazine raw-HTML proxy. Streams the stored MinIO object for an
+    // article slug inside a sandboxed frame. Same-bucket only; no arbitrary-host fetch.
+    const rawHtmlMatch = url.pathname.match(/^\/api\/articles\/([^/]+)\/raw-html\/?$/);
+    if (rawHtmlMatch && method === "GET") {
+      const slug = decodeURIComponent(rawHtmlMatch[1]).trim();
+      if (!slug) return sendJson(res, 400, { success: false, error: "Missing slug" });
+
+      const row = sqlite.prepare(
+        `SELECT slug, render_mode, raw_html_url, status
+         FROM articles
+         WHERE slug = ?
+         LIMIT 1`
+      ).get(slug);
+
+      if (!row || !row.raw_html_url) {
+        return sendJson(res, 404, { success: false, error: "No raw HTML artifact for this article" });
+      }
+
+      const target = resolveMinioObjectUrl(row.raw_html_url);
+      if (!target) {
+        return sendJson(res, 400, { success: false, error: "Invalid raw_html_url origin" });
+      }
+
+      try {
+        const fetched = await fetchMinioObject(target.url);
+        if (fetched.error) {
+          return sendJson(res, fetched.status || 502, { success: false, error: fetched.error });
+        }
+        const upstream = fetched.res;
+        if (!upstream.ok) {
+          const errText = await upstream.text().catch(() => "");
+          console.warn(`[raw-html] MinIO GET ${upstream.status} for ${target.key}: ${errText.slice(0, 160)}`);
+          return sendJson(res, upstream.status === 404 ? 404 : 502, { success: false, error: "Upstream object unavailable" });
+        }
+
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Security-Policy": "sandbox allow-same-origin",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "public, max-age=300",
+          "Content-Length": buf.length,
+        });
+        res.end(buf);
+      } catch (err) {
+        console.error(`[raw-html] proxy error for slug=${slug}:`, err);
+        return sendJson(res, 502, { success: false, error: "Failed to stream raw HTML" });
+      }
+      return;
     }
 
     // Admin Ingest Endpoint for on-demand trigger or webhook

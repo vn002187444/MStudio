@@ -14,6 +14,7 @@ import { TableOfContents } from "../../../../components/article/table-of-content
 import { SourceBlock } from "../../../../components/article/source-block";
 import { ArticleShareBar } from "../../../../components/article/article-share-bar";
 import { BlocksRenderer, headingsFromBlocks } from "../../../../components/article/blocks-renderer";
+import RichHtmlArticleView from "../../../../components/article/RichHtmlArticleView";
 import { parseArticleBlocksBody, type ArticleBlock } from "../../../../lib/contracts";
 
 export const dynamic = "force-dynamic";
@@ -38,6 +39,10 @@ interface PublishedArticle {
   isTrending?: boolean;
   updatedAt?: string;
   createdAt?: string;
+  renderMode?: string;
+  rawHtmlUrl?: string;
+  takeaways?: string[];
+  faq?: Array<{ question: string; answer: string }>;
   sources?: Array<{
     name: string;
     originUrl: string;
@@ -567,7 +572,61 @@ export default async function ArticlePage({
   }
   const headings = blocks ? headingsFromBlocks(blocks) : (cleanBody ? extractHeadings(cleanBody) : []);
 
+  // UAPP v2.1 RICH_HTML: magazine frame (iframe) + SSR summary/takeaways/FAQ/sources for crawlers
+  const isRichHtml = article.renderMode === "RICH_HTML" && Boolean(article.rawHtmlUrl);
+  const richHtmlSlug = article.slug || slug;
+  const richHtmlTakeaways = (article.takeaways ?? []).filter((item) => Boolean(item && item.trim()));
+  const richHtmlFaqs = (article.faq ?? []).filter((item) => Boolean(item?.question && item?.answer));
+  const richHtmlSources = (article.sources ?? []).map((source) => ({
+    title: source.name,
+    url: source.originUrl,
+  }));
+
   const formattedDate = (article.updatedAt || article.createdAt || new Date().toISOString()).slice(0, 10);
+
+  // Structured data: BreadcrumbList + FAQPage (khi có FAQ) + SpeakableSpecification
+  const breadcrumbItems: Array<{ "@type": "ListItem"; position: number; name: string; item: string }> = [
+    { "@type": "ListItem", position: 1, name: "Trang chủ", item: `${origin}/` },
+  ];
+  if (article.categorySlug) {
+    breadcrumbItems.push({
+      "@type": "ListItem",
+      position: breadcrumbItems.length + 1,
+      name: categoryName,
+      item: `${origin}/${article.categorySlug}`,
+    });
+  }
+  breadcrumbItems.push({
+    "@type": "ListItem",
+    position: breadcrumbItems.length + 1,
+    name: cleanedTitle,
+    item: canonicalUrl,
+  });
+
+  const breadcrumbJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    itemListElement: breadcrumbItems,
+  };
+
+  const faqJsonLd =
+    richHtmlFaqs.length > 0
+      ? {
+          "@context": "https://schema.org",
+          "@type": "FAQPage",
+          mainEntity: richHtmlFaqs.map((faq) => ({
+            "@type": "Question",
+            name: faq.question,
+            acceptedAnswer: { "@type": "Answer", text: faq.answer },
+          })),
+        }
+      : undefined;
+
+  const speakableJsonLd = {
+    "@context": "https://schema.org",
+    "@type": "SpeakableSpecification",
+    cssSelector: ["#main-content"],
+  };
 
   return (
     <main
@@ -657,18 +716,31 @@ export default async function ArticlePage({
               )}
 
               {/* Body */}
-              <ArticleBody cleanBody={cleanBody} blocks={blocks} headings={headings} summary={cleanedSummary} />
-
-              {/* Sources */}
-              <div className="mt-8 pt-6 border-t border-white/10 [html.light_&]:border-slate-200">
-                <SourceBlock
-                  sources={(article.sources ?? []).map((source) => ({
-                    name: source.name,
-                    originUrl: source.originUrl,
-                    rightsStatus: source.rightsStatus,
-                  }))}
+              {isRichHtml ? (
+                <RichHtmlArticleView
+                  slug={richHtmlSlug}
+                  title={cleanedTitle}
+                  rawHtmlProxyUrl={`/api/articles/${encodeURIComponent(richHtmlSlug)}/raw-html`}
+                  keyTakeaways={richHtmlTakeaways}
+                  faqs={richHtmlFaqs}
+                  sources={richHtmlSources}
                 />
-              </div>
+              ) : (
+                <ArticleBody cleanBody={cleanBody} blocks={blocks} headings={headings} summary={cleanedSummary} />
+              )}
+
+              {/* Sources (RICH_HTML renders its own sources footer inside RichHtmlArticleView) */}
+              {!isRichHtml && (
+                <div className="mt-8 pt-6 border-t border-white/10 [html.light_&]:border-slate-200">
+                  <SourceBlock
+                    sources={(article.sources ?? []).map((source) => ({
+                      name: source.name,
+                      originUrl: source.originUrl,
+                      rightsStatus: source.rightsStatus,
+                    }))}
+                  />
+                </div>
+              )}
 
               {/* Back to Home Link */}
               <div className="mt-8 pt-4 border-t border-white/5 [html.light_&]:border-slate-200 flex items-center justify-between">
@@ -742,6 +814,32 @@ export default async function ArticlePage({
               origin
             )
           ).replace(/</g, "\\u003c"),
+        }}
+      />
+
+      {/* BreadcrumbList JSON-LD */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(breadcrumbJsonLd).replace(/</g, "\\u003c"),
+        }}
+      />
+
+      {/* FAQPage JSON-LD (chỉ khi bài có FAQ) */}
+      {faqJsonLd && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(faqJsonLd).replace(/</g, "\\u003c"),
+          }}
+        />
+      )}
+
+      {/* SpeakableSpecification JSON-LD — trỏ vào SSR summary/takeaways/FAQ, không trỏ iframe RICH_HTML */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(speakableJsonLd).replace(/</g, "\\u003c"),
         }}
       />
     </main>

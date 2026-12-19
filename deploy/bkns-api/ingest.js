@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { synthesizeArticle, isVietnameseText } from "./synthesizer.js";
 import { mirrorImageToS3 } from "./s3-mirror.js";
+import { shouldRunRssFallback } from "./standby-fallback-guard.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
@@ -480,6 +481,17 @@ export async function runIngest(options = {}) {
 
         // Re-classify using translated Vietnamese title as well
         const categorySlug = resolveCategory(feed.id, feed.url, `${item.title} ${finalTitle}`);
+
+        // Standby Fallback Guard: RSS is a strict 12h gap-filler (max 2/day/category),
+        // never injects mainstream VN press into 'goc-toi'. MST_RSS_FALLBACK_ONLY=false
+        // restores the legacy primary-ingest behavior.
+        const fallbackDecision = shouldRunRssFallback(db, categorySlug);
+        if (!fallbackDecision.allowed) {
+          totalDuplicates++;
+          insertSourceUrlStmt.run(item.url, nowIso);
+          console.warn(`  [guard] skip RSS item for "${categorySlug}": ${fallbackDecision.reason} — "${finalTitle.slice(0, 60)}"`);
+          continue;
+        }
 
         // Quality Gate: reject raw HTML leaks, Google News RSS link stubs, or post-translation duplicates
         const combinedOutput = `${finalTitle} ${finalSummary} ${finalBody}`;
