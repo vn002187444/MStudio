@@ -305,6 +305,61 @@ function extractRichPublishFields(data) {
   };
 }
 
+// W4-08: internal AutoSEO/media origins that must never appear in public HTML,
+// og:image or JSON-LD. Their media URLs are rewritten to the same-origin MStudio
+// media proxy (/api/media?u=...), which streams the bytes server-side with cache
+// headers. Comma-separated override via AUTOSEO_MEDIA_HOSTS.
+const INTERNAL_MEDIA_HOSTS = (process.env.AUTOSEO_MEDIA_HOSTS || "autoseo.minds.io.vn")
+  .split(",")
+  .map((h) => h.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, ""))
+  .filter(Boolean);
+
+const PUBLIC_SITE_ORIGIN = (process.env.PUBLIC_SITE_ORIGIN || "https://mstudio.minds.io.vn").replace(/\/+$/, "");
+
+function isInternalMediaUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return false;
+  let u;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+  const host = u.hostname.toLowerCase();
+  return INTERNAL_MEDIA_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+}
+
+function toPublicMediaProxyUrl(rawUrl) {
+  if (!isInternalMediaUrl(rawUrl)) return rawUrl;
+  return `${PUBLIC_SITE_ORIGIN}/api/media?u=${encodeURIComponent(rawUrl)}`;
+}
+
+// Rewrites every internal media URL found in a free-form text field (HTML src/srcset,
+// Markdown image syntax, JSON-LD, or a bare URL) to the same-origin media proxy.
+// Idempotent: already-proxied URLs (mstudio.../api/media?u=) are left untouched because
+// their host is the public site origin, not an internal media host.
+function rewriteInternalMediaUrls(value) {
+  if (value === null || value === undefined) return value;
+  if (typeof value !== "string") return value;
+  if (value === "" || INTERNAL_MEDIA_HOSTS.length === 0) return value;
+
+  const hostPattern = INTERNAL_MEDIA_HOSTS
+    .map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  // Match http(s)://<internal-host>/<path>, stopping at whitespace, quotes, angle
+  // brackets, parentheses, backslashes or closing square brackets (covers HTML
+  // attributes, srcset, Markdown ![]() and JSON string values).
+  const re = new RegExp(`https?://(?:${hostPattern})[^\\s"'<>()\\\\\\]]*`, "gi");
+
+  return value.replace(re, (match) => {
+    // Strip trailing HTML entities / punctuation that are not part of the URL.
+    let clean = match.replace(/&(?:amp|#38);?$/i, "&").replace(/[.,;:!?]+$/, "");
+    const trailing = match.slice(clean.length);
+    const proxied = toPublicMediaProxyUrl(clean);
+    return proxied + trailing;
+  });
+}
+
 // Only allow same-bucket MinIO object keys/URLs to be proxied; never fetch arbitrary hosts.
 function resolveMinioObjectUrl(rawUrl) {
   const endpoint = (process.env.S3_ENDPOINT || "https://s3.minds.io.vn").replace(/\/+$/, "");
@@ -402,6 +457,24 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
+// W4 security headers (7/7) for the public API origin api-mstudio.minds.io.vn.
+// Applied as response defaults via setHeader; individual routes may override
+// (e.g. the sandboxed raw-html proxy sets its own CSP). writeHead headers take
+// precedence over these defaults, so route-specific values are preserved.
+const DEFAULT_SECURITY_HEADERS = {
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "SAMEORIGIN",
+  "Referrer-Policy": "strict-origin-when-cross-origin",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+  "Cross-Origin-Opener-Policy": "same-origin",
+};
+
+function applyDefaultSecurityHeaders(res) {
+  for (const [key, value] of Object.entries(DEFAULT_SECURITY_HEADERS)) {
+    if (!res.hasHeader(key)) res.setHeader(key, value);
+  }
+}
+
 // 🛑 Abusive scraper bots to block instantly (0.01ms CPU)
 const BLOCKED_BOT_REGEX = /Reflectionbot|Bytespider|PetalBot|Amazonbot/i;
 // 🟢 Legitimate AI Search & SEO Indexers to welcome
@@ -451,6 +524,9 @@ function triggerBackgroundIngest(maxFeeds, sourceLabel) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    // W4: default security headers for every response on api-mstudio.minds.io.vn.
+    applyDefaultSecurityHeaders(res);
+
     const userAgent = req.headers["user-agent"] || "";
 
     // 🛑 Chặn đứng abusive scrapers ngay từ cổng HTTP server (0.01ms CPU, trước SQLite/Worker)
@@ -533,8 +609,15 @@ const server = http.createServer(async (req, res) => {
         }
         const title = cleanText(String(data.title || ""));
         const slug = slugify(data.slug || title);
-        const contentMarkdown = normalizeMarkdownBody(String(data.contentMarkdown || data.content || ""), title);
-        const contentHtml = stripMarkdownFences(String(data.contentHtml || "")).trim();
+        // W4-08: rewrite internal autoseo media origins to the same-origin MStudio
+        // media proxy BEFORE any persistence, so rendered HTML, og:image and JSON-LD
+        // never expose autoseo.minds.io.vn to browsers or crawlers.
+        const contentMarkdown = rewriteInternalMediaUrls(
+          normalizeMarkdownBody(String(data.contentMarkdown || data.content || ""), title)
+        );
+        const contentHtml = rewriteInternalMediaUrls(
+          stripMarkdownFences(String(data.contentHtml || "")).trim()
+        );
         const plainBody = (contentMarkdown || cleanText(contentHtml)).trim();
         const excerpt = cleanText(String(data.excerpt || data.seo?.metaDescription || "")).slice(0, 500);
         if (!title || !slug || !plainBody) {
@@ -547,11 +630,13 @@ const server = http.createServer(async (req, res) => {
 
         const nowIso = new Date().toISOString();
         const categorySlug = normalizeCategorySlug(data.categories || data.category);
-        const featuredImage = String(data.featuredImage?.url || data.featuredImageUrl || "").trim() || null;
+        const rawFeaturedImage = String(data.featuredImage?.url || data.featuredImageUrl || "").trim() || null;
+        const featuredImage = rawFeaturedImage ? toPublicMediaProxyUrl(rawFeaturedImage) : null;
         const tags = Array.isArray(data.tags) ? data.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 20) : [];
         const metaTitle = cleanText(String(data.seo?.metaTitle || data.metaTitle || title)).slice(0, 180);
         const metaDescription = cleanText(String(data.seo?.metaDescription || data.metaDescription || excerpt)).slice(0, 320);
-        const schemaJsonLd = data.seo?.schemaJsonLd || data.schemaJsonLd ? JSON.stringify(data.seo?.schemaJsonLd || data.schemaJsonLd) : null;
+        const rawSchemaJsonLd = data.seo?.schemaJsonLd || data.schemaJsonLd ? JSON.stringify(data.seo?.schemaJsonLd || data.schemaJsonLd) : null;
+        const schemaJsonLd = rawSchemaJsonLd ? rewriteInternalMediaUrls(rawSchemaJsonLd) : null;
         const publishedUrl = `https://mstudio.minds.io.vn/bai-viet/${slug}`;
         const rich = extractRichPublishFields(data);
 
@@ -641,9 +726,13 @@ const server = http.createServer(async (req, res) => {
         }
 
         const buf = Buffer.from(await upstream.arrayBuffer());
+        // This artifact is intentionally framed by the magazine viewer (possibly
+        // cross-site via the web origin); the sandbox CSP is the framing guard, so
+        // opt out of the global X-Frame-Options SAMEORIGIN default for this route.
+        res.removeHeader("X-Frame-Options");
         res.writeHead(200, {
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": "sandbox allow-same-origin",
+          "Content-Security-Policy": "sandbox allow-same-origin; frame-ancestors https://mstudio.minds.io.vn https://api-mstudio.minds.io.vn",
           "X-Content-Type-Options": "nosniff",
           "Cache-Control": "public, max-age=300",
           "Content-Length": buf.length,

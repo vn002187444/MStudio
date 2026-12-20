@@ -16,6 +16,7 @@ import { ArticleShareBar } from "../../../../components/article/article-share-ba
 import { BlocksRenderer, headingsFromBlocks } from "../../../../components/article/blocks-renderer";
 import RichHtmlArticleView from "../../../../components/article/RichHtmlArticleView";
 import { parseArticleBlocksBody, type ArticleBlock } from "../../../../lib/contracts";
+import { rewriteInternalMediaUrls, toSameOriginMediaUrl } from "../../../../lib/media-proxy";
 
 export const dynamic = "force-dynamic";
 
@@ -123,7 +124,15 @@ async function fetchArticle(slug: string): Promise<PublishedArticle | undefined>
     if (response.status === 404) return undefined;
     if (!response.ok) return undefined;
     const payload = (await response.json()) as { article: PublishedArticle };
-    return payload.article;
+    const article = payload.article;
+    if (!article) return article;
+    // W4-08 defense-in-depth: route any internal autoseo media URLs already
+    // stored in the DB through the same-origin proxy before render/og:image.
+    article.heroImageUrl = toSameOriginMediaUrl(article.heroImageUrl) ?? article.heroImageUrl;
+    article.ogImageUrl = toSameOriginMediaUrl(article.ogImageUrl) ?? article.ogImageUrl;
+    article.body = rewriteInternalMediaUrls(article.body ?? "");
+    article.summary = rewriteInternalMediaUrls(article.summary ?? "");
+    return article;
   } catch {
     return undefined;
   }

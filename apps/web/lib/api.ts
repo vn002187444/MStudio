@@ -22,6 +22,25 @@ export type FetchApiInit = RequestInit & {
 };
 
 /**
+ * Hard per-attempt ceiling for every upstream (BKNS/Worker) fetch.
+ *
+ * Cloudflare Workers kill the isolate with error 1102 (CPU/subrequest budget)
+ * when an upstream hangs on a cold start. Each leg (primary + fallback) must
+ * abort well inside that budget; callers may ask for a shorter timeout, but
+ * never a longer one. 4500ms leaves headroom for the fallback leg and the
+ * graceful static-payload return.
+ */
+export const MAX_UPSTREAM_TIMEOUT_MS = 4500;
+const DEFAULT_UPSTREAM_TIMEOUT_MS = 3500;
+
+function resolveTimeoutMs(requested?: number): number {
+  if (typeof requested === "number" && Number.isFinite(requested) && requested > 0) {
+    return Math.min(requested, MAX_UPSTREAM_TIMEOUT_MS);
+  }
+  return DEFAULT_UPSTREAM_TIMEOUT_MS;
+}
+
+/**
  * Resilient fetch helper:
  * - Uses independent timeout signal for each attempt so an aborted primary never breaks the fallback.
  * - Always returns a valid JSON response so server components never crash into 500 errors.
@@ -43,13 +62,22 @@ export async function fetchApi(path: string, init?: FetchApiInit): Promise<Respo
     timeoutMs,
     ...cleanInit
   } = init || {};
-  const effectiveTimeoutMs =
-    typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? timeoutMs
-      : 3500;
+  const effectiveTimeoutMs = resolveTimeoutMs(timeoutMs);
   const mergedHeaders = {
     ...baseHeaders,
     ...(initHeaders ? Object.fromEntries(new Headers(initHeaders).entries()) : {}),
+  };
+
+  // Hard ceiling signal for one attempt. If the caller supplied a signal,
+  // honor it but never let it extend past the 4500ms Worker-budget cap.
+  const attemptSignal = (callerSignal?: AbortSignal | null): AbortSignal => {
+    const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
+    if (callerSignal) {
+      return typeof AbortSignal.any === "function"
+        ? AbortSignal.any([callerSignal, timeoutSignal])
+        : timeoutSignal;
+    }
+    return timeoutSignal;
   };
 
   // 1. Try Primary with fresh timeout signal
@@ -57,7 +85,7 @@ export async function fetchApi(path: string, init?: FetchApiInit): Promise<Respo
     const primaryInit: RequestInit = {
       ...cleanInit,
       headers: mergedHeaders,
-      signal: initSignal ?? AbortSignal.timeout(effectiveTimeoutMs),
+      signal: attemptSignal(initSignal),
     };
     const res = await fetch(primaryUrl, primaryInit);
     if (res.ok) {
@@ -65,12 +93,13 @@ export async function fetchApi(path: string, init?: FetchApiInit): Promise<Respo
     }
   } catch {}
 
-  // 2. Try Fallback with clean separate timeout signal
+  // 2. Try Fallback with clean separate timeout signal (never shares the
+  //    primary abort state, so a primary timeout cannot cancel the fallback).
   try {
     const fallbackInit: RequestInit = {
       ...cleanInit,
       headers: mergedHeaders,
-      signal: AbortSignal.timeout(effectiveTimeoutMs),
+      signal: attemptSignal(null),
     };
     const fbRes = await fetch(fallbackUrl, fallbackInit);
     if (fbRes.ok) {
