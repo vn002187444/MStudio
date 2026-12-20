@@ -23,6 +23,14 @@ export function middleware(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
 
+  // Serve static pre-rendered OG cover for /opengraph-image (0ms CPU, avoids Worker 1102 503 & self-fetch 502)
+  if (pathname === "/opengraph-image" || pathname === "/opengraph-image/" || pathname.endsWith("/opengraph-image")) {
+    const res = NextResponse.rewrite(new URL("/og-cover.png", request.url));
+    res.headers.set("Cache-Control", "public, max-age=86400, s-maxage=604800, immutable");
+    res.headers.set("X-Content-Type-Options", "nosniff");
+    return res;
+  }
+
   // 301 redirect legacy /bai-viet & /blog index routes -> /moi-nhat (tránh 404)
   if (pathname === "/bai-viet" || pathname === "/bai-viet/" || pathname === "/blog" || pathname === "/blog/") {
     return NextResponse.redirect(new URL("/moi-nhat", request.url), 301);
