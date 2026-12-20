@@ -1,1 +1,1 @@
-export { runtime, GET } from "../../../opengraph-image/route";
+export { runtime, GET } from "../../../../opengraph-image/route";
