@@ -11,9 +11,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Ingest Pipeline on BKNS Backend
+        env:
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
         run: |
           echo "Triggering BKNS Ingest API (async)..."
-          RESPONSE=$(curl -s -w "\nHTTP_STATUS:%{http_code}" "https://api-mstudio.minds.io.vn/api/admin/ingest?token=mstudio_ingest_secret_2026&maxFeeds=30&async=true")
+          RESPONSE=$(curl -sS -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -w "\nHTTP_STATUS:%{http_code}" "https://api-mstudio.minds.io.vn/api/admin/ingest?maxFeeds=30&async=true")
           echo "$RESPONSE"
           STATUS=$(echo "$RESPONSE" | grep "HTTP_STATUS" | cut -d':' -f2)
           if [ "$STATUS" -ne 200 ] && [ "$STATUS" -ne 202 ]; then

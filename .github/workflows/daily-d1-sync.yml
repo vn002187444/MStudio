@@ -20,6 +20,6 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: 9db1a9ece3ede791fd3cfb5d13bd6765
           CLOUDFLARE_D1_DATABASE_ID: 6cef0de8-cd16-4494-a809-d1d177be002e
           BKNS_API_URL: https://api-mstudio.minds.io.vn
-          ADMIN_TOKEN: mstudio_ingest_secret_2026
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
         run: |
           node scripts/sync-bkns-to-d1.mjs
