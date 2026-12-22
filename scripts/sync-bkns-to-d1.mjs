@@ -6,7 +6,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
+
+function execSyncFileSafe(cmd, args, opts = {}) {
+  return execFileSync(cmd, args, { encoding: 'utf8', timeout: 30000, stdio: ['pipe', 'pipe', 'pipe'], ...opts });
+}
 
 // Helper to escape SQL single quotes
 function sqlEscape(val) {
@@ -199,22 +203,48 @@ async function syncD1ChangesToBkns(sinceHours = 12) {
       revisions = revRes[0]?.results || [];
     }
 
-    const res = await fetch(`${BKNS_API_URL}/api/admin/import-delta`, {
+    const importUrl = `${BKNS_API_URL}/api/admin/import-delta`;
+    const importBody = JSON.stringify({ stories, articles, revisions });
+    let res = await fetch(importUrl, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${ADMIN_TOKEN}`,
         'Content-Type': 'application/json',
         'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
       },
-      body: JSON.stringify({ stories, articles, revisions }),
+      body: importBody,
       signal: AbortSignal.timeout(25000)
     });
-    const text = await res.text();
-    if (!res.ok) {
+    let text = await res.text();
+    if (res.status === 403 && /imunify|access denied|bot-protection/i.test(text)) {
+      console.warn(`[D1 -> BKNS] import-delta blocked by Imunify360 (HTTP 403), falling back to curl...`);
+      const curlOut = execSync(
+        [
+          'curl', '-sS', '-L', '--max-time', '25', '-X', 'POST',
+          '-H', `Authorization: Bearer ${ADMIN_TOKEN}`,
+          '-H', 'Content-Type: application/json',
+          '-H', 'Accept: application/json',
+          '-H', 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+          '--data-binary', '@-',
+          '--write-out', '\\n__HTTP_STATUS__:%{http_code}',
+          importUrl,
+        ].map((a) => `'${String(a).replace(/'/g, `'\\''`)}'`).join(' '),
+        { encoding: 'utf8', timeout: 30000, input: importBody, stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+      const marker = '\n__HTTP_STATUS__:';
+      const idx = curlOut.lastIndexOf(marker);
+      text = idx >= 0 ? curlOut.slice(0, idx) : curlOut;
+      const status = idx >= 0 ? Number(curlOut.slice(idx + marker.length).trim()) : 0;
+      if (status && status >= 400) {
+        console.warn(`[D1 -> BKNS] Import-delta curl returned HTTP ${status}: ${text.slice(0, 200)}`);
+        return { pushed: 0, error: `HTTP ${status}` };
+      }
+    }
+    if (!res.ok && !text.trim().startsWith('{')) {
       console.warn(`[D1 -> BKNS] Import-delta returned HTTP ${res.status}: ${text.slice(0, 200)}`);
       return { pushed: 0, error: `HTTP ${res.status}` };
     }
-    const result = JSON.parse(text);
+    const result = JSON.parse(text.trim());
     console.log(`[D1 -> BKNS] Synced back to BKNS: stories=${result.importedStories}, articles=${result.importedArticles}, revisions=${result.importedRevisions}`);
     return result;
   } catch (err) {
@@ -223,8 +253,36 @@ async function syncD1ChangesToBkns(sinceHours = 12) {
   }
 }
 
+function fetchBknsDeltaViaCurl(deltaUrl) {
+  // Fallback for GitHub Actions / datacenter IPs blocked by Imunify360 bot-protection (HTTP 403).
+  // Uses system curl (present on GH runners) which has a different TLS/HTTP fingerprint than Node fetch.
+  const args = [
+    '-sS', '-L', '--max-time', '25',
+    '-H', `Authorization: Bearer ${ADMIN_TOKEN}`,
+    '-H', 'Accept: application/json, text/plain, */*',
+    '-H', 'Accept-Language: vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+    '-H', 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+    '-w', '\n__HTTP_STATUS__:%{http_code}',
+    deltaUrl,
+  ];
+  const output = execSyncFileSafe('curl', args);
+  const marker = '\n__HTTP_STATUS__:';
+  const idx = output.lastIndexOf(marker);
+  const rawText = idx >= 0 ? output.slice(0, idx) : output;
+  const status = idx >= 0 ? Number(output.slice(idx + marker.length).trim()) : 0;
+  if (status && status >= 400) {
+    throw new Error(`HTTP ${status} from BKNS API (curl): ${rawText.slice(0, 200)}`);
+  }
+  const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+  if (!cleaned.startsWith('{')) {
+    throw new Error(`Non-JSON response via curl (HTTP ${status}): ${cleaned.slice(0, 120)}`);
+  }
+  return JSON.parse(cleaned);
+}
+
 async function fetchBknsDelta(deltaUrl) {
   const maxAttempts = 3;
+  let lastErr;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetch(deltaUrl, {
@@ -238,7 +296,14 @@ async function fetchBknsDelta(deltaUrl) {
       });
       const rawText = await res.text();
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status} from BKNS API: ${rawText.slice(0, 200)}`);
+        const msg = `HTTP ${res.status} from BKNS API: ${rawText.slice(0, 200)}`;
+        // Imunify360 bot-protection blocks datacenter IPs (e.g. GitHub Actions) with 403.
+        // Fall back to curl immediately instead of retrying the same blocked fingerprint.
+        if (res.status === 403 && /imunify|access denied|bot-protection/i.test(rawText)) {
+          console.warn(`[D1 Sync] fetch blocked by Imunify360 (HTTP 403), falling back to curl...`);
+          return fetchBknsDeltaViaCurl(deltaUrl);
+        }
+        throw new Error(msg);
       }
       const cleaned = rawText.replace(/^\uFEFF/, '').trim();
       if (!cleaned.startsWith('{')) {
@@ -246,12 +311,16 @@ async function fetchBknsDelta(deltaUrl) {
       }
       return JSON.parse(cleaned);
     } catch (attemptErr) {
-      if (attempt === maxAttempts) throw attemptErr;
+      lastErr = attemptErr;
+      if (attempt === maxAttempts) break;
       const delayMs = attempt * 3000;
       console.warn(`[D1 Sync] Attempt ${attempt}/${maxAttempts} failed (${attemptErr.message}). Retrying in ${delayMs / 1000}s...`);
       await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
+  // Final fallback: try curl for network/TLS/WAF issues where Node fetch is blocked.
+  console.warn(`[D1 Sync] fetch failed after ${maxAttempts} attempts (${lastErr?.message}); trying curl fallback...`);
+  return fetchBknsDeltaViaCurl(deltaUrl);
 }
 
 async function filterMissingOrStaleBundle(delta) {
