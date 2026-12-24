@@ -42,6 +42,24 @@ interface PagedArticlesResponse {
   nextCursor?: { createdAt: string; id: string };
 }
 
+function formatLastMod(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  let normalized = raw.trim();
+  if (!normalized) return undefined;
+  // Convert SQLite space-separated timestamps ("2026-10-12 19:45:14") to W3C ISO-8601 UTC
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(normalized)) {
+    normalized = normalized.replace(" ", "T");
+    if (!/(Z|[+-]\d{2}:\d{2})$/i.test(normalized)) {
+      normalized += "Z";
+    }
+  }
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return undefined;
+  const year = d.getUTCFullYear();
+  if (year < 2000 || year > 2030) return undefined;
+  return d.toISOString();
+}
+
 function resolveCanonicalArticleLoc(origin: string, article: SitemapArticleRow): string {
   const slugOrId = (article.slug || article.id || "").trim();
   if (article.canonicalUrl && article.canonicalUrl.startsWith(`${origin}/bai-viet/`)) {
@@ -118,7 +136,7 @@ export async function GET(request?: Request) {
       if (!article.id && !article.slug) continue;
       pushEntry({
         loc: resolveCanonicalArticleLoc(origin, article),
-        lastmod: article.updatedAt || undefined,
+        lastmod: formatLastMod(article.updatedAt),
         changefreq: "weekly",
         priority: 0.7,
       });
