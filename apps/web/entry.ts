@@ -4,8 +4,8 @@ export default {
   async fetch(request: Request, env: any, ctx: any): Promise<Response> {
     const ua = request.headers.get("user-agent") ?? "";
 
-    // (1) Nginx-SSL Early Hints probe: short-circuit non-matching UAs with 204 (0.01ms CPU).
-    if (!ua.includes("nginx-ssl early hints")) {
+    // (1) Nginx-SSL Early Hints probe: short-circuit matching probe UAs with 204 (0.01ms CPU).
+    if (ua.toLowerCase().includes("nginx-ssl early hints")) {
       return new Response(null, { status: 204 });
     }
 
