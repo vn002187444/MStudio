@@ -2,6 +2,24 @@ import vinextHandler from "vinext/server/fetch-handler";
 
 export default {
   async fetch(request: Request, env: any, ctx: any): Promise<Response> {
+    const ua = request.headers.get("user-agent") ?? "";
+
+    // (1) Nginx-SSL Early Hints probe: short-circuit non-matching UAs with 204 (0.01ms CPU).
+    if (!ua.includes("nginx-ssl early hints")) {
+      return new Response(null, { status: 204 });
+    }
+
+    // (2) Block aggressive scraper bots before edgeCache/vinextHandler.
+    if (/Reflectionbot|Bytespider|PetalBot|Amazonbot|SemrushBot|AhrefsBot|MJ12bot|DotBot|BLEXBot|DataForSeoBot|MegaIndex|SerpstatBot/i.test(ua)) {
+      return new Response("Access Forbidden: Aggressive scraper bot blocked.", {
+        status: 403,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
+      });
+    }
+
     const url = new URL(request.url);
 
     // 0. Fast-path Healthcheck endpoint (JSON < 200B, không render 404 HTML 108KB)
@@ -77,15 +95,19 @@ export default {
     const cacheKey = edgeCache ? new Request(url.toString(), { method: "GET" }) : undefined;
 
     if (edgeCache && cacheKey) {
-      const cached = await edgeCache.match(cacheKey);
-      if (cached) {
-        const hitHeaders = new Headers(cached.headers);
-        hitHeaders.set("X-Edge-Cache", "HIT");
-        return new Response(cached.body, {
-          status: cached.status,
-          statusText: cached.statusText,
-          headers: hitHeaders,
-        });
+      try {
+        const cached = await edgeCache.match(cacheKey);
+        if (cached) {
+          const hitHeaders = new Headers(cached.headers);
+          hitHeaders.set("X-Edge-Cache", "HIT");
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers: hitHeaders,
+          });
+        }
+      } catch {
+        // Cache API read failure must not 503 the Worker.
       }
     }
 
@@ -109,7 +131,11 @@ export default {
         headers,
       });
       if (edgeCache && cacheKey && !headers.has("set-cookie")) {
-        ctx?.waitUntil?.(edgeCache.put(cacheKey, cachedResponse.clone()));
+        try {
+          ctx?.waitUntil?.(edgeCache.put(cacheKey, cachedResponse.clone()));
+        } catch {
+          // Cache API write failure must not 503 the Worker.
+        }
       }
       return cachedResponse;
     }
