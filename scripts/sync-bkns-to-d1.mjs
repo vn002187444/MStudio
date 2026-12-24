@@ -58,16 +58,20 @@ async function queryD1ViaCfCli(sql) {
   }
 }
 
-async function queryD1(sql) {
+async function queryD1(sql, params) {
   if (CF_TOKEN) {
     const url = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/d1/database/${CF_D1_DATABASE_ID}/query`;
+    const payload = { sql };
+    if (Array.isArray(params) && params.length > 0) {
+      payload.params = params;
+    }
     const res = await fetch(url, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${CF_TOKEN}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ sql })
+      body: JSON.stringify(payload)
     });
 
     if (res.ok) {
@@ -82,6 +86,10 @@ async function queryD1(sql) {
       throw new Error(`D1 API HTTP ${res.status}: ${text}`);
     }
     console.warn(`[D1 Sync] Direct CF token rejected (HTTP ${res.status}), falling back to cf CLI...`);
+  }
+
+  if (Array.isArray(params) && params.length > 0) {
+    throw new Error('D1 parameterized query requested but no usable CF API token path; cannot run params via CLI fallback');
   }
 
   try {
@@ -359,19 +367,87 @@ async function filterMissingOrStaleBundle(delta) {
   };
 }
 
+function byteLengthOfUtf8(str) {
+  return Buffer.byteLength(str, 'utf8');
+}
+
+function chunkStatementsByCountAndBytes(statements, maxCount = 30, maxBytes = 60000) {
+  const chunks = [];
+  let current = [];
+  let currentBytes = 0;
+
+  for (const stmt of statements) {
+    const stmtBytes = byteLengthOfUtf8(stmt);
+    const separatorBytes = current.length > 0 ? 1 : 0; // '\n' joiner
+    const wouldExceedCount = current.length >= maxCount;
+    const wouldExceedBytes = current.length > 0 && (currentBytes + separatorBytes + stmtBytes > maxBytes);
+
+    if ((wouldExceedCount || wouldExceedBytes) && current.length > 0) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+
+    // If a single statement is larger than maxBytes, keep it as its own chunk
+    // so callers can decide how to handle it (fallback split / parameterized path).
+    if (current.length === 0 && stmtBytes > maxBytes) {
+      chunks.push([stmt]);
+      continue;
+    }
+
+    const joinerBytes = current.length > 0 ? 1 : 0;
+    current.push(stmt);
+    currentBytes += joinerBytes + stmtBytes;
+  }
+
+  if (current.length > 0) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+function isSqliteTooBigError(err) {
+  const msg = String(err?.message || err || '');
+  return msg.includes('7500') || msg.includes('SQLITE_TOOBIG') || msg.includes('statement too long');
+}
+
+async function executeStatementChunk(chunk, label, chunkIndex, totalChunks) {
+  const sql = chunk.join('\n');
+  try {
+    await queryD1(sql);
+    return;
+  } catch (err) {
+    if (!isSqliteTooBigError(err)) throw err;
+    // Fallback: split this chunk into single statements to avoid blocking whole sync.
+    console.warn(`\n[D1 Sync] ${label}: chunk ${chunkIndex + 1}/${totalChunks} hit SQLITE_TOOBIG, falling back to single-statement execution (${chunk.length} stmts).`);
+    for (let j = 0; j < chunk.length; j++) {
+      const stmt = chunk[j];
+      try {
+        await queryD1(stmt);
+      } catch (innerErr) {
+        if (isSqliteTooBigError(innerErr)) {
+          const preview = stmt.slice(0, 180).replace(/\s+/g, ' ');
+          throw new Error(`SQLITE_TOOBIG on single statement in ${label} (stmt ${j + 1}/${chunk.length}, ${byteLengthOfUtf8(stmt)} bytes): ${preview}...`);
+        }
+        throw innerErr;
+      }
+    }
+  }
+}
+
 async function upsertDeltaBundleToD1({ stories = [], articles = [], revisions = [] }, label = 'Batch') {
   if (articles.length === 0) return 0;
 
-  const statements = [];
-
+  const storyStatements = [];
   for (const s of stories) {
-    statements.push(
+    storyStatements.push(
       `INSERT OR IGNORE INTO stories (id, title, summary, status, created_at, updated_at) VALUES (${sqlEscape(s.id)}, ${sqlEscape(s.title)}, ${sqlEscape(s.summary)}, ${sqlEscape(s.status || 'published')}, ${sqlEscape(s.created_at)}, ${sqlEscape(s.updated_at)});`
     );
   }
 
+  const articleStatements = [];
   for (const a of articles) {
-    statements.push(
+    articleStatements.push(
       `INSERT OR REPLACE INTO articles (
         id, story_id, status, current_revision_id, published_revision_id, publish_key,
         created_at, updated_at, slug, category_slug, hero_image_url, video_url,
@@ -386,25 +462,89 @@ async function upsertDeltaBundleToD1({ stories = [], articles = [], revisions = 
     );
   }
 
-  for (const r of revisions) {
-    statements.push(
-      `INSERT OR REPLACE INTO article_revisions (
+  const MAX_STMTS = 30;
+  const MAX_BYTES = 60000;
+
+  const storyChunks = chunkStatementsByCountAndBytes(storyStatements, MAX_STMTS, MAX_BYTES);
+  const articleChunks = chunkStatementsByCountAndBytes(articleStatements, MAX_STMTS, MAX_BYTES);
+
+  const totalStmtCount = storyStatements.length + articleStatements.length + revisions.length;
+  console.log(`[D1 Sync] ${label}: ${stories.length} stories, ${articles.length} articles, ${revisions.length} revisions (stories/articles batched by <=${MAX_STMTS} stmts and <=${MAX_BYTES} bytes).`);
+
+  let executed = 0;
+  const totalChunks = storyChunks.length + articleChunks.length;
+  for (let i = 0; i < storyChunks.length; i++) {
+    const chunk = storyChunks[i];
+    await executeStatementChunk(chunk, `${label}/stories`, i, totalChunks);
+    executed += chunk.length;
+    process.stdout.write(`  Synced statements ${executed} / ${totalStmtCount} (stories)\r`);
+  }
+  for (let i = 0; i < articleChunks.length; i++) {
+    const chunk = articleChunks[i];
+    await executeStatementChunk(chunk, `${label}/articles`, storyChunks.length + i, totalChunks);
+    executed += chunk.length;
+    process.stdout.write(`  Synced statements ${executed} / ${totalStmtCount} (articles)\r`);
+  }
+
+  // Revisions: parameterized per-row when CF_TOKEN is available (safe for large HTML bodies).
+  // Fallback (no CF_TOKEN): single escaped statement per revision to avoid giant batches.
+  if (revisions.length > 0) {
+    if (CF_TOKEN) {
+      console.log(`\n[D1 Sync] ${label}: upserting ${revisions.length} revisions via parameterized statements...`);
+      for (let i = 0; i < revisions.length; i++) {
+        const r = revisions[i];
+        try {
+          await queryD1(
+            'INSERT OR REPLACE INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?);',
+            [
+              r.id ?? null,
+              r.article_id ?? null,
+              r.revision_number || 1,
+              r.title ?? null,
+              r.body ?? null,
+              r.summary ?? null,
+              r.created_at ?? null,
+            ]
+          );
+        } catch (err) {
+          if (isSqliteTooBigError(err)) {
+            console.warn(`[D1 Sync] ${label}: revision ${r.id} hit SQLITE_TOOBIG even parameterized (${byteLengthOfUtf8(String(r.body || ''))} bytes body). Skipping.`);
+            continue;
+          }
+          throw err;
+        }
+        if ((i + 1) % 25 === 0 || i === revisions.length - 1) {
+          process.stdout.write(`  Synced revisions ${i + 1} / ${revisions.length}\r`);
+        }
+      }
+      console.log('');
+    } else {
+      console.log(`\n[D1 Sync] ${label}: no CF_TOKEN, upserting ${revisions.length} revisions as single escaped statements...`);
+      for (let i = 0; i < revisions.length; i++) {
+        const r = revisions[i];
+        const stmt = `INSERT OR REPLACE INTO article_revisions (
         id, article_id, revision_number, title, body, summary, created_at
       ) VALUES (
         ${sqlEscape(r.id)}, ${sqlEscape(r.article_id)}, ${r.revision_number || 1}, ${sqlEscape(r.title)}, ${sqlEscape(r.body)}, ${sqlEscape(r.summary)}, ${sqlEscape(r.created_at)}
-      );`
-    );
+      );`;
+        try {
+          await queryD1(stmt);
+        } catch (err) {
+          if (isSqliteTooBigError(err)) {
+            console.warn(`[D1 Sync] ${label}: revision ${r.id} hit SQLITE_TOOBIG (${byteLengthOfUtf8(stmt)} bytes). Skipping.`);
+            continue;
+          }
+          throw err;
+        }
+        if ((i + 1) % 25 === 0 || i === revisions.length - 1) {
+          process.stdout.write(`  Synced revisions ${i + 1} / ${revisions.length}\r`);
+        }
+      }
+      console.log('');
+    }
   }
 
-  const CHUNK_SIZE = 30;
-  console.log(`[D1 Sync] ${label}: Executing ${statements.length} SQL operations in batches of ${CHUNK_SIZE}...`);
-
-  for (let i = 0; i < statements.length; i += CHUNK_SIZE) {
-    const chunk = statements.slice(i, i + CHUNK_SIZE);
-    await queryD1(chunk.join('\n'));
-    process.stdout.write(`  Synced statements ${i + 1} to ${Math.min(i + CHUNK_SIZE, statements.length)} / ${statements.length}\r`);
-  }
-  console.log(`\n[D1 Sync] ${label} execution completed (${articles.length} articles).`);
+  console.log(`[D1 Sync] ${label} execution completed (${articles.length} articles, ${revisions.length} revisions).`);
   return articles.length;
 }
 
