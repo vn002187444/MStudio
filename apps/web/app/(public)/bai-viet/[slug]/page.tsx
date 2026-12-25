@@ -20,6 +20,17 @@ import { rewriteInternalMediaUrls, toSameOriginMediaUrl } from "../../../../lib/
 
 export const dynamic = "force-dynamic";
 
+interface PreRenderedArticle {
+  cleanedTitle: string;
+  cleanedSummary: string;
+  summaryHtml: string;
+  cleanBody: string;
+  isRichHtml: boolean;
+  headings: Array<{ id: string; text: string; level: 2 | 3 }>;
+  bodyHtml: string;
+  related: Array<{ id: string; slug: string; title: string; reason: string }>;
+}
+
 interface PublishedArticle {
   id: string;
   storyId: string;
@@ -50,6 +61,7 @@ interface PublishedArticle {
     rightsStatus: string;
     role: string;
   }>;
+  _rendered?: PreRenderedArticle;
 }
 
 const CATEGORY_NAMES: Record<string, string> = {
@@ -119,8 +131,25 @@ function renderMarkdownLinks(text: string): string {
 }
 
 async function fetchArticle(slug: string): Promise<PublishedArticle | undefined> {
+  const encoded = encodeURIComponent(slug);
+  // Option B fast-path: single call to BKNS /articles/:slug/rendered (offloads regex/markdown/related CPU).
   try {
-    const response = await fetchApi(`/articles/${encodeURIComponent(slug)}`);
+    const renderedRes = await fetchApi(`/articles/${encoded}/rendered`, { timeoutMs: 3500 });
+    if (renderedRes.ok) {
+      const payload = (await renderedRes.json()) as {
+        article?: PublishedArticle;
+        rendered?: PreRenderedArticle;
+      };
+      if (payload.article && payload.rendered) {
+        return { ...payload.article, _rendered: payload.rendered };
+      }
+    }
+  } catch {
+    // Fall back to standard /articles/:slug below.
+  }
+
+  try {
+    const response = await fetchApi(`/articles/${encoded}`);
     if (response.status === 404) return undefined;
     if (!response.ok) return undefined;
     const payload = (await response.json()) as { article: PublishedArticle };
@@ -594,27 +623,32 @@ export default async function ArticlePage({
   }
 
   const origin = siteOrigin();
-  const cleanedTitle = stripForeignArtifacts(cleanText(article.title));
-  const cleanedSummary = article.summary ? normalizeArticleText(article.summary, cleanedTitle) : undefined;
+  const pre = article._rendered;
+  const cleanedTitle = pre ? pre.cleanedTitle : stripForeignArtifacts(cleanText(article.title));
+  const cleanedSummary = pre
+    ? (pre.cleanedSummary || undefined)
+    : (article.summary ? normalizeArticleText(article.summary, cleanedTitle) : undefined);
   const canonicalUrl = resolveCanonicalUrl(origin, article, slug);
-  const related = await fetchRelatedArticles(article.id, article.categorySlug);
+  const related = pre ? pre.related : await fetchRelatedArticles(article.id, article.categorySlug);
   const categoryName = (article.categorySlug && CATEGORY_NAMES[article.categorySlug]) || "Tin tức";
   const theme = getCategoryColor(article.categorySlug);
 
   // UAPP v2.1 RICH_HTML: magazine frame (iframe) + SSR summary/takeaways/FAQ/sources for crawlers
-  const isRichHtml = article.renderMode === "RICH_HTML" && Boolean(article.rawHtmlUrl);
-  const cleanBody = isRichHtml ? "" : normalizeArticleText(article.body || "", cleanedTitle);
+  const isRichHtml = pre ? pre.isRichHtml : (article.renderMode === "RICH_HTML" && Boolean(article.rawHtmlUrl));
+  const cleanBody = pre ? pre.cleanBody : (isRichHtml ? "" : normalizeArticleText(article.body || "", cleanedTitle));
   let blocks: ArticleBlock[] | undefined = undefined;
-  if (!isRichHtml && cleanBody) {
+  if (!pre && !isRichHtml && cleanBody) {
     try {
       blocks = parseArticleBlocksBody(cleanBody);
     } catch {
       blocks = undefined;
     }
   }
-  const headings = !isRichHtml
-    ? (blocks ? headingsFromBlocks(blocks) : (cleanBody ? extractHeadings(cleanBody) : []))
-    : [];
+  const headings = pre
+    ? pre.headings
+    : (!isRichHtml
+      ? (blocks ? headingsFromBlocks(blocks) : (cleanBody ? extractHeadings(cleanBody) : []))
+      : []);
   const richHtmlSlug = article.slug || slug;
   const richHtmlTakeaways = (article.takeaways ?? []).filter((item) => Boolean(item && item.trim()));
   const richHtmlFaqs = (article.faq ?? []).filter((item) => Boolean(item?.question && item?.answer));
@@ -751,7 +785,7 @@ export default async function ArticlePage({
                   </h2>
                   <div 
                     className="text-sm md:text-base text-white [html.light_&]:text-slate-900 leading-relaxed m-0 font-normal whitespace-pre-line prose prose-sm prose-invert [html.light_&]:prose-slate max-w-none"
-                    dangerouslySetInnerHTML={{ __html: formatSummaryMarkdown(cleanedSummary, cleanedTitle) }} 
+                    dangerouslySetInnerHTML={{ __html: pre ? pre.summaryHtml : formatSummaryMarkdown(cleanedSummary, cleanedTitle) }} 
                   />
                 </section>
               )}
@@ -765,6 +799,12 @@ export default async function ArticlePage({
                   keyTakeaways={richHtmlTakeaways}
                   faqs={richHtmlFaqs}
                   sources={richHtmlSources}
+                />
+              ) : pre?.bodyHtml ? (
+                <section
+                  aria-labelledby="article-body-heading"
+                  className="article-body-content"
+                  dangerouslySetInnerHTML={{ __html: `<h2 id="article-body-heading" class="sr-only">Nội dung bài viết</h2>${pre.bodyHtml}` }}
                 />
               ) : (
                 <ArticleBody cleanBody={cleanBody} blocks={blocks} headings={headings} summary={cleanedSummary} />

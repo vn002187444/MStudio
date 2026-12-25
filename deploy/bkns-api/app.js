@@ -13,6 +13,7 @@ import {
   normalizeMarkdownBody,
   stripMarkdownFences,
 } from "./markdown-clean.js";
+import { buildRenderedArticlePayload } from "./render-article.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, "data", "mstudio.db");
@@ -522,6 +523,9 @@ function triggerBackgroundIngest(maxFeeds, sourceLabel) {
   return true;
 }
 
+const RENDERED_CACHE_TTL_MS = 300_000;
+const renderedArticleCache = new Map();
+
 const server = http.createServer(async (req, res) => {
   try {
     // W4: default security headers for every response on api-mstudio.minds.io.vn.
@@ -821,6 +825,88 @@ const server = http.createServer(async (req, res) => {
     }
 
     // Lightweight Sitemap Endpoint (60s in-memory cache on BKNS SQLite)
+    // Pre-rendered Article Endpoint (Option B: offload SSR regex/markdown/related CPU from Cloudflare Worker to BKNS Node 24)
+    const renderedMatch = method === "GET" ? /^\/articles\/([^/]+)\/rendered$/.exec(url.pathname) : null;
+    if (renderedMatch) {
+      let slugParam = "";
+      try {
+        slugParam = decodeURIComponent(renderedMatch[1]);
+      } catch {
+        return sendJson(res, 400, { error: "BAD_SLUG" });
+      }
+      const cacheKey = slugParam.toLowerCase();
+      const now = Date.now();
+      const cached = renderedArticleCache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900",
+          "X-Rendered-Cache": "HIT",
+        });
+        res.end(cached.json);
+        return;
+      }
+      if (cached) renderedArticleCache.delete(cacheKey);
+
+      const artReq = new Request(new URL(`/articles/${encodeURIComponent(slugParam)}`, url.origin), {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      });
+      const artRes = await worker.fetch(artReq, env, { waitUntil: () => {} });
+      if (artRes.status === 404) {
+        return sendJson(res, 404, { error: "NOT_FOUND" });
+      }
+      if (!artRes.ok) {
+        return sendJson(res, artRes.status, { error: "UPSTREAM_ERROR" });
+      }
+      const artPayload = await artRes.json();
+      const articleObj = artPayload && artPayload.article;
+      if (!articleObj) {
+        return sendJson(res, 404, { error: "NOT_FOUND" });
+      }
+
+      let relatedRows = [];
+      try {
+        const catSlug = articleObj.categorySlug || "";
+        if (catSlug) {
+          relatedRows = sqlite.prepare(
+            `SELECT a.id, a.slug, COALESCE(r.title, '') AS title
+             FROM articles a
+             LEFT JOIN article_revisions r ON r.id = a.published_revision_id
+             WHERE a.status = 'published' AND a.category_slug = ? AND a.id != ?
+             ORDER BY a.updated_at DESC
+             LIMIT 4`
+          ).all(catSlug, articleObj.id);
+        } else {
+          relatedRows = sqlite.prepare(
+            `SELECT a.id, a.slug, COALESCE(r.title, '') AS title
+             FROM articles a
+             LEFT JOIN article_revisions r ON r.id = a.published_revision_id
+             WHERE a.status = 'published' AND a.id != ?
+             ORDER BY a.updated_at DESC
+             LIMIT 4`
+          ).all(articleObj.id);
+        }
+      } catch (relErr) {
+        console.warn("[rendered] related query skipped:", relErr.message);
+      }
+
+      const renderedPayload = buildRenderedArticlePayload(articleObj, relatedRows);
+      const jsonBody = JSON.stringify(renderedPayload);
+      renderedArticleCache.set(cacheKey, { expiresAt: now + RENDERED_CACHE_TTL_MS, json: jsonBody });
+      if (renderedArticleCache.size > 300) {
+        const oldest = renderedArticleCache.keys().next().value;
+        if (oldest) renderedArticleCache.delete(oldest);
+      }
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=60, s-maxage=300, stale-while-revalidate=900",
+        "X-Rendered-Cache": "MISS",
+      });
+      res.end(jsonBody);
+      return;
+    }
+
     if (url.pathname === "/articles/sitemap" && method === "GET") {
       const rawLimit = Number(url.searchParams.get("limit") || "50000");
       const limit = Number.isFinite(rawLimit)
