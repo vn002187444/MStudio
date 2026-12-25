@@ -92,7 +92,11 @@ export default {
       isPublicCacheable && typeof caches !== "undefined"
         ? (caches as unknown as { default?: Cache }).default
         : undefined;
-    const cacheKey = edgeCache ? new Request(url.toString(), { method: "GET" }) : undefined;
+    const cacheUrl = new URL(url.toString());
+    for (const key of ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "fbclid", "gclid"]) {
+      cacheUrl.searchParams.delete(key);
+    }
+    const cacheKey = edgeCache ? new Request(cacheUrl.toString(), { method: "GET" }) : undefined;
 
     if (edgeCache && cacheKey) {
       try {
@@ -111,19 +115,33 @@ export default {
       }
     }
 
-    const response = await (vinextHandler as any).fetch(request, env, ctx);
+    let response: Response;
+    try {
+      response = await (vinextHandler as any).fetch(request, env, ctx);
+    } catch (err) {
+      console.error("[mstudio-edge] ssr error:", url.pathname, err);
+      return new Response("Service temporarily unavailable", {
+        status: 503,
+        headers: {
+          "Retry-After": "5",
+          "Cache-Control": "no-store",
+          "Content-Type": "text/plain; charset=utf-8",
+        },
+      });
+    }
 
     // Cache-Control Edge Header for public pages & sitemaps to achieve sub-100ms TTFB
     if (response.status === 200 && isPublicCacheable) {
       const headers = new Headers(response.headers);
       const isFeedOrSitemap =
         url.pathname.endsWith(".xml") || url.pathname === "/llms.txt";
-      headers.set(
-        "Cache-Control",
-        isFeedOrSitemap
-          ? "public, max-age=180, s-maxage=300, stale-while-revalidate=600"
-          : "public, max-age=60, s-maxage=180, stale-while-revalidate=600"
-      );
+      const isArticlePage = url.pathname.startsWith("/bai-viet/");
+      const cacheControl = isArticlePage
+        ? "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
+        : isFeedOrSitemap
+          ? "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
+          : "public, max-age=60, s-maxage=300, stale-while-revalidate=1800";
+      headers.set("Cache-Control", cacheControl);
       headers.set("X-Edge-Cache", "MISS");
       const cachedResponse = new Response(response.body, {
         status: response.status,
