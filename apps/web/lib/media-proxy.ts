@@ -9,13 +9,34 @@
 
 const DEFAULT_INTERNAL_HOSTS = ["autoseo.minds.io.vn"];
 
-function internalHosts(): string[] {
+type InternalHostsCache = {
+  envKey: string;
+  hosts: string[];
+  hostSubstrings: string[];
+  urlRegex: RegExp | null;
+};
+
+let internalHostsCache: InternalHostsCache | null = null;
+
+function getInternalHostsCache(): InternalHostsCache {
   const raw = process.env.NEXT_PUBLIC_INTERNAL_MEDIA_HOSTS || process.env.INTERNAL_MEDIA_HOSTS || "";
+  if (internalHostsCache && internalHostsCache.envKey === raw) return internalHostsCache;
+
   const extra = raw
     .split(",")
     .map((h) => h.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, ""))
     .filter(Boolean);
-  return Array.from(new Set([...DEFAULT_INTERNAL_HOSTS, ...extra]));
+  const hosts = Array.from(new Set([...DEFAULT_INTERNAL_HOSTS, ...extra]));
+  const hostSubstrings = hosts.map((h) => h.toLowerCase());
+  const hostPattern = hosts.map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  const urlRegex = hostPattern ? new RegExp(`https?://(?:${hostPattern})[^\\s"'<>()\\\\\\]]*`, "gi") : null;
+
+  internalHostsCache = { envKey: raw, hosts, hostSubstrings, urlRegex };
+  return internalHostsCache;
+}
+
+function internalHosts(): string[] {
+  return getInternalHostsCache().hosts;
 }
 
 function siteOrigin(): string {
@@ -43,22 +64,21 @@ export function toSameOriginMediaUrl(rawUrl?: string | null): string | undefined
   return `${siteOrigin()}/api/media?u=${encodeURIComponent(trimmed)}`;
 }
 
-const HOST_PATTERN = () =>
-  internalHosts()
-    .map((h) => h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|");
-
 /**
  * Rewrite every internal media URL embedded in a free-form string (HTML
  * src/srcset, Markdown image syntax, JSON-LD or bare URLs). Idempotent.
  */
 export function rewriteInternalMediaUrls<T>(value: T): T {
   if (typeof value !== "string" || value === "") return value;
-  const hosts = internalHosts();
-  if (hosts.length === 0) return value;
+  const { hosts, hostSubstrings, urlRegex } = getInternalHostsCache();
+  if (hosts.length === 0 || !urlRegex) return value;
 
-  const re = new RegExp(`https?://(?:${HOST_PATTERN()})[^\\s"'<>()\\\\\\]]*`, "gi");
-  return value.replace(re, (match) => {
+  const lower = value.toLowerCase();
+  if (!hostSubstrings.some((host) => lower.includes(host))) return value;
+
+  // Global regex is module-cached; reset lastIndex before each use.
+  urlRegex.lastIndex = 0;
+  return value.replace(urlRegex, (match) => {
     const clean = match.replace(/&(?:amp|#38);?$/i, "&").replace(/[.,;:!?]+$/, "");
     const trailing = match.slice(clean.length);
     return `${siteOrigin()}/api/media?u=${encodeURIComponent(clean)}${trailing}`;

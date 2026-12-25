@@ -142,16 +142,38 @@ const getCachedArticle = cache(async (slug: string): Promise<PublishedArticle | 
   return fetchArticle(slug);
 });
 
-async function fetchRelatedArticles(articleId: string, currentCategory?: string) {
+type RelatedArticle = PublishedArticle & { reason: string };
+
+const RELATED_ARTICLES_TTL_MS = 300000;
+const relatedArticlesCache = new Map<string, { expiresAt: number; items: RelatedArticle[] }>();
+
+async function fetchRelatedArticles(articleId: string, currentCategory?: string): Promise<RelatedArticle[]> {
+  const key = currentCategory || "__all__";
+  const now = Date.now();
+  const cached = relatedArticlesCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.items
+      .filter((a) => a.id !== articleId)
+      .slice(0, 3)
+      .map((a) => ({ ...a, reason: "Tin liên quan" }));
+  }
+  if (cached) relatedArticlesCache.delete(key);
+
   try {
     const url = currentCategory
       ? `/articles?category=${encodeURIComponent(currentCategory)}&limit=4&fields=summary`
       : `/articles?limit=4&fields=summary`;
-    const response = await fetchApi(url).catch(() => null);
+    const response = await fetchApi(url, { timeoutMs: 1200 }).catch(() => null);
     if (response && response.ok) {
       const data = (await response.json()) as { rows?: PublishedArticle[] };
       if (Array.isArray(data.rows)) {
-        return data.rows
+        const items = data.rows.slice(0, 4).map((a) => ({ ...a, reason: "Tin liên quan" as const }));
+        relatedArticlesCache.set(key, { expiresAt: now + RELATED_ARTICLES_TTL_MS, items });
+        if (relatedArticlesCache.size > 30) {
+          const oldestKey = relatedArticlesCache.keys().next().value;
+          if (oldestKey) relatedArticlesCache.delete(oldestKey);
+        }
+        return items
           .filter((a) => a.id !== articleId)
           .slice(0, 3)
           .map((a) => ({ ...a, reason: "Tin liên quan" }));
@@ -251,9 +273,11 @@ export async function generateMetadata({
 }
 
 const FOREIGN_ARTIFACT_REGEX = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+/g;
+const HAS_FOREIGN_ARTIFACT_REGEX = /[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]/;
 
 function stripForeignArtifacts(raw?: string): string {
   if (!raw) return "";
+  if (!HAS_FOREIGN_ARTIFACT_REGEX.test(raw)) return raw;
   return raw
     .replace(/([\p{L}\p{N}])[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+([\p{L}\p{N}])/gu, "$1 $2")
     .replace(FOREIGN_ARTIFACT_REGEX, "")
@@ -279,9 +303,14 @@ function stripAiMetaChatter(raw?: string): string {
   if (!raw) return "";
   const paragraphs = raw.replace(/\r\n/g, "\n").split(/\n{2,}/);
   const cleaned: string[] = [];
-  for (const para of paragraphs) {
+  for (let idx = 0; idx < paragraphs.length; idx += 1) {
+    const para = paragraphs[idx] ?? "";
     const trimmed = para.trim();
     if (!trimmed) continue;
+    if (!(idx < 2 || idx >= paragraphs.length - 2)) {
+      cleaned.push(trimmed);
+      continue;
+    }
     const probe = trimmed.replace(/^[>*_\s~`]+/, "").replace(/[*_~`]+$/, "").trim();
     if (probe.length <= 650 && AI_META_CHATTER_LINE_PATTERNS.some((re) => re.test(probe))) {
       continue;
@@ -298,9 +327,11 @@ function normalizeArticleText(raw?: string, articleTitle?: string): string {
   if (!text) return "";
 
   // Loại bỏ ký tự Hán/Nhật/Hàn/Ả Rập/U+FFFD lạc từ các bài cũ (giữ khoảng trắng giữa 2 từ)
-  text = text
-    .replace(/([\p{L}\p{N}])[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+([\p{L}\p{N}])/gu, "$1 $2")
-    .replace(FOREIGN_ARTIFACT_REGEX, "");
+  if (HAS_FOREIGN_ARTIFACT_REGEX.test(text)) {
+    text = text
+      .replace(/([\p{L}\p{N}])[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\uFFFD]+([\p{L}\p{N}])/gu, "$1 $2")
+      .replace(FOREIGN_ARTIFACT_REGEX, "");
+  }
   // Tách heading ## nội dòng thành block riêng và gộp ký hiệu heading bị lặp (vd: "### ### 1." -> "### 1.")
   text = text.replace(/([^\n#])\s+(#{2,4}\s+)/g, "$1\n\n$2");
   text = text.replace(/([^\n])\n(#{2,4}\s+[^\n]+)/g, "$1\n\n$2");
@@ -570,19 +601,20 @@ export default async function ArticlePage({
   const categoryName = (article.categorySlug && CATEGORY_NAMES[article.categorySlug]) || "Tin tức";
   const theme = getCategoryColor(article.categorySlug);
 
-  const cleanBody = normalizeArticleText(article.body || "", cleanedTitle);
+  // UAPP v2.1 RICH_HTML: magazine frame (iframe) + SSR summary/takeaways/FAQ/sources for crawlers
+  const isRichHtml = article.renderMode === "RICH_HTML" && Boolean(article.rawHtmlUrl);
+  const cleanBody = isRichHtml ? "" : normalizeArticleText(article.body || "", cleanedTitle);
   let blocks: ArticleBlock[] | undefined = undefined;
-  if (cleanBody) {
+  if (!isRichHtml && cleanBody) {
     try {
       blocks = parseArticleBlocksBody(cleanBody);
     } catch {
       blocks = undefined;
     }
   }
-  const headings = blocks ? headingsFromBlocks(blocks) : (cleanBody ? extractHeadings(cleanBody) : []);
-
-  // UAPP v2.1 RICH_HTML: magazine frame (iframe) + SSR summary/takeaways/FAQ/sources for crawlers
-  const isRichHtml = article.renderMode === "RICH_HTML" && Boolean(article.rawHtmlUrl);
+  const headings = !isRichHtml
+    ? (blocks ? headingsFromBlocks(blocks) : (cleanBody ? extractHeadings(cleanBody) : []))
+    : [];
   const richHtmlSlug = article.slug || slug;
   const richHtmlTakeaways = (article.takeaways ?? []).filter((item) => Boolean(item && item.trim()));
   const richHtmlFaqs = (article.faq ?? []).filter((item) => Boolean(item?.question && item?.answer));
