@@ -57,6 +57,8 @@ export function middleware(request: NextRequest) {
   // Cloudflare Edge Cache-Control for public reader routes
   if (
     pathname === "/" ||
+    pathname === "/en" ||
+    pathname.startsWith("/en/") ||
     pathname.startsWith("/bai-viet/") ||
     pathname.startsWith("/chuyen-muc/") ||
     pathname.startsWith("/thoi-su") ||

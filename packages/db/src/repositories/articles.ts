@@ -3,6 +3,7 @@ import type {
   ArticleRecord,
   ArticleSourceLink,
   ArticleStatus,
+  ArticleTranslationsMap,
   PublishedArticleDetailRecord,
   PublishedArticleRecord,
 } from "@mstudio/contracts";
@@ -544,8 +545,26 @@ interface PublishedArticleRowRaw {
   qualityScore: number | null;
   isBreaking: number;
   isTrending: number;
+  translationsJson?: string | null;
+  hasEn?: number | null;
   updatedAt: string;
   createdAt: string;
+}
+
+function parseTranslationsJson(raw?: string | null): ArticleTranslationsMap | undefined {
+  if (!raw || typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "{}") return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const obj = parsed as ArticleTranslationsMap;
+      if (Object.keys(obj).length > 0) return obj;
+    }
+  } catch {
+    // Ignore malformed JSON
+  }
+  return undefined;
 }
 
 const PUBLISHED_ARTICLE_SELECT = `
@@ -563,6 +582,8 @@ const PUBLISHED_ARTICLE_SELECT = `
          a.quality_score AS qualityScore,
          a.is_breaking AS isBreaking,
          a.is_trending AS isTrending,
+         a.translations_json AS translationsJson,
+         a.has_en AS hasEn,
          a.updated_at AS updatedAt, a.created_at AS createdAt,
          r.title AS title, r.body AS body, r.summary AS summary
   FROM articles a
@@ -642,6 +663,10 @@ export async function getPublishedArticle(
     qualityScore: row.qualityScore != null ? row.qualityScore : undefined,
     isBreaking: Boolean(row.isBreaking),
     isTrending: Boolean(row.isTrending),
+    ...(parseTranslationsJson(row.translationsJson)
+      ? { translations: parseTranslationsJson(row.translationsJson) }
+      : {}),
+    ...(row.hasEn ? { hasEn: true } : {}),
     updatedAt: row.updatedAt,
     createdAt: row.createdAt,
     sources: sourceRows,
@@ -688,6 +713,10 @@ export async function getPublishedArticlesByIds(
     ...(row.qualityScore != null ? { qualityScore: row.qualityScore } : {}),
     isBreaking: Boolean(row.isBreaking),
     isTrending: Boolean(row.isTrending),
+    ...(parseTranslationsJson(row.translationsJson)
+      ? { translations: parseTranslationsJson(row.translationsJson) }
+      : {}),
+    ...(row.hasEn ? { hasEn: true } : {}),
     updatedAt: row.updatedAt,
     createdAt: row.createdAt,
   }));
@@ -699,7 +728,7 @@ export async function getPublishedArticlesByIds(
 
 export async function listPublishedArticles(
   db: D1Database,
-  input: PageInput & { categorySlug?: string; includeBody?: boolean } = {},
+  input: PageInput & { categorySlug?: string; includeBody?: boolean; hasEn?: boolean } = {},
 ): Promise<PagedRows<PublishedArticleRecord>> {
   const limit = pageSize(input.limit);
   const includeBody = input.includeBody !== false;
@@ -710,6 +739,9 @@ export async function listPublishedArticles(
     if (input.categorySlug) {
       conditions.push("category_slug = ?");
       branchParams.push(input.categorySlug);
+    }
+    if (input.hasEn) {
+      conditions.push("has_en = 1");
     }
     conditions.push("status = ?");
     branchParams.push(status);
@@ -739,6 +771,8 @@ export async function listPublishedArticles(
            a.quality_score AS qualityScore,
            a.is_breaking AS isBreaking,
            a.is_trending AS isTrending,
+           a.translations_json AS translationsJson,
+           a.has_en AS hasEn,
            a.updated_at AS updatedAt, a.created_at AS createdAt,
            r.title AS title, ${bodySelect}, r.summary AS summary
     FROM (${unionSql}) top_ids
@@ -776,6 +810,10 @@ export async function listPublishedArticles(
     ...(row.qualityScore != null ? { qualityScore: row.qualityScore } : {}),
     isBreaking: Boolean(row.isBreaking),
     isTrending: Boolean(row.isTrending),
+    ...(parseTranslationsJson(row.translationsJson)
+      ? { translations: parseTranslationsJson(row.translationsJson) }
+      : {}),
+    ...(row.hasEn ? { hasEn: true } : {}),
     updatedAt: row.updatedAt,
     createdAt: row.createdAt,
   }));

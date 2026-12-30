@@ -58,7 +58,17 @@ export async function SiteHeader() {
           </div>
         </nav>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <a
+            href="/en"
+            hrefLang="en"
+            className="inline-flex items-center justify-center rounded-full border border-white/20 bg-white/5 hover:bg-white/15 px-2.5 py-1 text-xs font-mono font-semibold text-slate-200 hover:text-white transition-colors shrink-0"
+            aria-label="English Edition"
+            title="Switch to English Edition"
+          >
+            EN
+          </a>
+
           <a
             href="/search"
             className="header-search text-slate-200 hover:text-white"
@@ -99,7 +109,17 @@ export async function SiteHeader() {
       <div className="mobile-bar h-[56px] text-white">
         <BrandLogo variant="channel" size="sm" isDark={true} />
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <a
+            href="/en"
+            hrefLang="en"
+            className="inline-flex items-center justify-center rounded-full border border-white/20 bg-white/5 hover:bg-white/15 px-2 py-1 text-[11px] font-mono font-semibold text-slate-200 hover:text-white transition-colors shrink-0"
+            aria-label="English Edition"
+            title="English Edition"
+          >
+            EN
+          </a>
+
           <a
             href="/cms"
             target="_blank"
@@ -131,6 +151,13 @@ export async function SiteHeader() {
                     ))}
                   </>
                 )}
+                <div className="col-span-2 border-t border-white/10 mt-4 pt-4 flex items-center justify-between gap-2">
+                  <span className="text-white font-bold text-sm">Ngôn ngữ / Language</span>
+                  <div className="flex items-center gap-2">
+                    <a href="/" hrefLang="vi" className="px-3 py-1.5 rounded-lg bg-white/10 text-white text-xs font-semibold">Tiếng Việt</a>
+                    <a href="/en" hrefLang="en" className="px-3 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-xs font-semibold">English</a>
+                  </div>
+                </div>
                 <div className="col-span-2 border-t border-white/10 mt-4 pt-4">
                   <div className="text-white font-bold mb-2">Tòa soạn CMS</div>
                   <a

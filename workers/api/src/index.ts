@@ -664,11 +664,18 @@ app.get("/articles", async (c) => {
 
   if (statusParam === null && statusesParam === null) {
     const categorySlug = url.searchParams.get("category") ?? undefined;
+    const hasEnParam = url.searchParams.get("hasEn") ?? url.searchParams.get("has_en");
+    const hasEn =
+      hasEnParam === "1" ||
+      hasEnParam === "true" ||
+      url.searchParams.get("lang") === "en" ||
+      undefined;
     return withEdgeCache(c, 30, 60, async () => {
       const page = await listPublishedArticles(c.env.DB, {
         ...pagination.value,
         categorySlug,
         includeBody,
+        hasEn,
       });
       return c.json(page);
     });

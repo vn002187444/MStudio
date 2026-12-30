@@ -72,7 +72,9 @@ export default {
         url.pathname === "/sitemap-categories.xml" ||
         url.pathname === "/llms.txt" ||
         url.pathname === "/feed.xml" ||
-        url.pathname.startsWith("/bai-viet/") ||
+        url.pathname === "/en" ||
+      url.pathname.startsWith("/en/") ||
+      url.pathname.startsWith("/bai-viet/") ||
         url.pathname.startsWith("/chuyen-muc/") ||
         url.pathname.startsWith("/moi-nhat") ||
         url.pathname.startsWith("/goc-toi") ||
@@ -135,7 +137,9 @@ export default {
       const headers = new Headers(response.headers);
       const isFeedOrSitemap =
         url.pathname.endsWith(".xml") || url.pathname === "/llms.txt";
-      const isArticlePage = url.pathname.startsWith("/bai-viet/");
+      const isArticlePage =
+        url.pathname.startsWith("/bai-viet/") ||
+        url.pathname.startsWith("/en/bai-viet/");
       const cacheControl = isArticlePage
         ? "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400"
         : isFeedOrSitemap

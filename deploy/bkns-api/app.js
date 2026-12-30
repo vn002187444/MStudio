@@ -155,6 +155,8 @@ function ensureAutoSeoTable() {
     "takeaways_json TEXT NOT NULL DEFAULT '[]'",
     "faqs_json TEXT NOT NULL DEFAULT '[]'",
     "canonical_url TEXT",
+    "translations_json TEXT NOT NULL DEFAULT '{}'",
+    "has_en INTEGER NOT NULL DEFAULT 0",
   ]) {
     try {
       sqlite.exec(`ALTER TABLE autoseo_articles ADD COLUMN ${col}`);
@@ -190,6 +192,8 @@ function ensureArticlesRichColumns() {
     "sources_json TEXT NOT NULL DEFAULT '[]'",
     "takeaways_json TEXT NOT NULL DEFAULT '[]'",
     "faqs_json TEXT NOT NULL DEFAULT '[]'",
+    "translations_json TEXT NOT NULL DEFAULT '{}'",
+    "has_en INTEGER NOT NULL DEFAULT 0",
   ];
   for (const col of articleCols) {
     const name = col.split(/\s+/)[0];
@@ -204,8 +208,17 @@ function ensureArticlesRichColumns() {
   }
   try {
     sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_articles_render_source ON articles (category_slug, source_origin, updated_at DESC)`);
+    sqlite.exec(`CREATE INDEX IF NOT EXISTS idx_articles_has_en_updated ON articles (has_en, status, updated_at DESC)`);
   } catch (err) {
     console.warn(`[migrate] articles index skip: ${err.message}`);
+  }
+  try {
+    const catCols = new Set(sqlite.prepare("PRAGMA table_info(categories)").all().map((c) => c.name));
+    if (!catCols.has("label_en")) {
+      sqlite.exec("ALTER TABLE categories ADD COLUMN label_en TEXT");
+    }
+  } catch {
+    // categories table not initialized yet or column already exists
   }
 }
 
@@ -295,6 +308,26 @@ function extractRichPublishFields(data) {
     return "[]";
   };
 
+  let translationsObj = {};
+  const rawTranslations = data.translations ?? data.translations_json;
+  if (rawTranslations && typeof rawTranslations === "object" && !Array.isArray(rawTranslations)) {
+    translationsObj = rawTranslations;
+  } else if (typeof rawTranslations === "string" && rawTranslations.trim()) {
+    try {
+      const parsed = JSON.parse(rawTranslations);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        translationsObj = parsed;
+      }
+    } catch {
+      translationsObj = {};
+    }
+  }
+  const enBlock = translationsObj && typeof translationsObj.en === "object" && translationsObj.en ? translationsObj.en : null;
+  const hasEn = enBlock && Boolean(
+    String(enBlock.title || "").trim() ||
+    String(enBlock.rawHtml || enBlock.contentHtml || enBlock.contentMarkdown || enBlock.body || "").trim()
+  ) ? 1 : 0;
+
   return {
     renderMode,
     rawHtmlUrl,
@@ -303,6 +336,8 @@ function extractRichPublishFields(data) {
     takeawaysJson: toJsonArray(data.takeaways ?? data.keyTakeaways),
     faqsJson: toJsonArray(data.faq ?? data.faqs),
     canonicalUrl,
+    translationsJson: JSON.stringify(translationsObj),
+    hasEn,
   };
 }
 
@@ -651,12 +686,12 @@ const server = http.createServer(async (req, res) => {
           const nextRevNum = (sqlite.prepare("SELECT COALESCE(MAX(revision_number),0)+1 AS n FROM article_revisions WHERE article_id=?").get(existingArticle.id)?.n) || 2;
           sqlite.prepare(`INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?,?,?,?,?,?,?)`)
             .run(revId, existingArticle.id, nextRevNum, title, contentMarkdown || contentHtml, excerpt, nowIso);
-          sqlite.prepare(`UPDATE articles SET status='published', current_revision_id=?, published_revision_id=?, publish_key=?, updated_at=?, category_slug=?, hero_image_url=?, meta_title=?, meta_description=?, canonical_url=?, og_image_url=?, render_mode=?, raw_html_url=?, source_origin=?, sources_json=?, takeaways_json=?, faqs_json=? WHERE id=?`)
-            .run(revId, revId, `${existingArticle.id}:${revId}`, nowIso, categorySlug, featuredImage, metaTitle, metaDescription, rich.canonicalUrl || publishedUrl, featuredImage, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, existingArticle.id);
+          sqlite.prepare(`UPDATE articles SET status='published', current_revision_id=?, published_revision_id=?, publish_key=?, updated_at=?, category_slug=?, hero_image_url=?, meta_title=?, meta_description=?, canonical_url=?, og_image_url=?, render_mode=?, raw_html_url=?, source_origin=?, sources_json=?, takeaways_json=?, faqs_json=?, translations_json=?, has_en=? WHERE id=?`)
+            .run(revId, revId, `${existingArticle.id}:${revId}`, nowIso, categorySlug, featuredImage, metaTitle, metaDescription, rich.canonicalUrl || publishedUrl, featuredImage, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.translationsJson, rich.hasEn, existingArticle.id);
           sqlite.prepare(`UPDATE stories SET title=?, summary=?, updated_at=? WHERE id=?`).run(title, excerpt, nowIso, existingArticle.story_id);
           ensureAutoSeoTable();
-          sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at,render_mode,raw_html_url,source_origin,sources_json,takeaways_json,faqs_json,canonical_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?,?,?,?,?,?,?,?)`)
-            .run(`autoseo_${existingArticle.id}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.canonicalUrl || publishedUrl);
+          sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at,render_mode,raw_html_url,source_origin,sources_json,takeaways_json,faqs_json,canonical_url,translations_json,has_en) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(`autoseo_${existingArticle.id}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.canonicalUrl || publishedUrl, rich.translationsJson, rich.hasEn);
           invalidateSitemapCache();
           return sendJson(res, 200, { success: true, articleId: existingArticle.id, publishedUrl, url: publishedUrl, slug, updated: true });
         }
@@ -667,14 +702,14 @@ const server = http.createServer(async (req, res) => {
         const publishKey = `${articleId}:${revId}`;
         sqlite.prepare(`INSERT INTO stories (id, title, summary, status, created_at, updated_at) VALUES (?,?,?, 'published', ?, ?)`)
           .run(storyId, title, excerpt, nowIso, nowIso);
-        sqlite.prepare(`INSERT INTO articles (id, story_id, status, current_revision_id, published_revision_id, publish_key, created_at, updated_at, slug, category_slug, hero_image_url, video_url, meta_title, meta_description, canonical_url, og_image_url, keywords, source_count, quality_score, is_breaking, is_trending, render_mode, raw_html_url, source_origin, sources_json, takeaways_json, faqs_json) VALUES (?,?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, 90, 0, 0, ?, ?, ?, ?, ?, ?)`)
-          .run(articleId, storyId, revId, revId, publishKey, nowIso, nowIso, slug, categorySlug, featuredImage, metaTitle, metaDescription, rich.canonicalUrl || publishedUrl, featuredImage, tags.join(", "), rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson);
+        sqlite.prepare(`INSERT INTO articles (id, story_id, status, current_revision_id, published_revision_id, publish_key, created_at, updated_at, slug, category_slug, hero_image_url, video_url, meta_title, meta_description, canonical_url, og_image_url, keywords, source_count, quality_score, is_breaking, is_trending, render_mode, raw_html_url, source_origin, sources_json, takeaways_json, faqs_json, translations_json, has_en) VALUES (?,?, 'published', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, 90, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          .run(articleId, storyId, revId, revId, publishKey, nowIso, nowIso, slug, categorySlug, featuredImage, metaTitle, metaDescription, rich.canonicalUrl || publishedUrl, featuredImage, tags.join(", "), rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.translationsJson, rich.hasEn);
         sqlite.prepare(`INSERT INTO article_revisions (id, article_id, revision_number, title, body, summary, created_at) VALUES (?,?,1,?,?,?,?)`)
           .run(revId, articleId, title, contentMarkdown || contentHtml, excerpt, nowIso);
 
         ensureAutoSeoTable();
-        sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at,render_mode,raw_html_url,source_origin,sources_json,takeaways_json,faqs_json,canonical_url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?,?,?,?,?,?,?,?)`)
-          .run(`autoseo_${articleId}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.canonicalUrl || publishedUrl);
+        sqlite.prepare(`INSERT OR REPLACE INTO autoseo_articles (id,slug,title,excerpt,content_markdown,content_html,featured_image,categories_json,tags_json,meta_title,meta_description,schema_jsonld,published_url,remote_published_url,status,source,created_at,updated_at,render_mode,raw_html_url,source_origin,sources_json,takeaways_json,faqs_json,canonical_url,translations_json,has_en) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'PUBLISHED','autoseo',?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(`autoseo_${articleId}`, slug, title, excerpt, contentMarkdown, contentHtml, featuredImage, JSON.stringify([categorySlug]), JSON.stringify(tags), metaTitle, metaDescription, schemaJsonLd, publishedUrl, publishedUrl, nowIso, nowIso, rich.renderMode, rich.rawHtmlUrl, rich.sourceOrigin, rich.sourcesJson, rich.takeawaysJson, rich.faqsJson, rich.canonicalUrl || publishedUrl, rich.translationsJson, rich.hasEn);
 
         invalidateSitemapCache();
         return sendJson(res, 200, { success: true, articleId, publishedUrl, url: publishedUrl, slug, created: true });
@@ -1086,8 +1121,9 @@ const server = http.createServer(async (req, res) => {
           id, story_id, status, current_revision_id, published_revision_id, publish_key,
           created_at, updated_at, slug, category_slug, hero_image_url, video_url,
           meta_title, meta_description, canonical_url, og_image_url, keywords,
-          source_count, quality_score, is_breaking, is_trending
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          source_count, quality_score, is_breaking, is_trending,
+          translations_json, has_en
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           status = excluded.status,
           current_revision_id = excluded.current_revision_id,
@@ -1101,7 +1137,9 @@ const server = http.createServer(async (req, res) => {
           meta_description = excluded.meta_description,
           canonical_url = excluded.canonical_url,
           og_image_url = excluded.og_image_url,
-          keywords = excluded.keywords
+          keywords = excluded.keywords,
+          translations_json = excluded.translations_json,
+          has_en = excluded.has_en
         WHERE excluded.updated_at > articles.updated_at
       `);
       const insertRevStmt = sqlite.prepare(`
@@ -1125,7 +1163,9 @@ const server = http.createServer(async (req, res) => {
             a.id, a.story_id, a.status || "published", a.current_revision_id, a.published_revision_id, a.publish_key,
             a.created_at, a.updated_at || a.created_at, a.slug, a.category_slug, a.hero_image_url || null, a.video_url || null,
             a.meta_title || null, a.meta_description || null, a.canonical_url || null, a.og_image_url || null, a.keywords || null,
-            a.source_count || 1, a.quality_score || 90, a.is_breaking || 0, a.is_trending || 0
+            a.source_count || 1, a.quality_score || 90, a.is_breaking || 0, a.is_trending || 0,
+            typeof a.translations_json === "string" ? a.translations_json : "{}",
+            a.has_en ? 1 : 0
           );
           importedArticles += info.changes || 0;
         }

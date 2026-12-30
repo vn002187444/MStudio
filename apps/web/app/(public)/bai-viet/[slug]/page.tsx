@@ -15,7 +15,7 @@ import { SourceBlock } from "../../../../components/article/source-block";
 import { ArticleShareBar } from "../../../../components/article/article-share-bar";
 import { BlocksRenderer, headingsFromBlocks } from "../../../../components/article/blocks-renderer";
 import RichHtmlArticleView from "../../../../components/article/RichHtmlArticleView";
-import { parseArticleBlocksBody, type ArticleBlock } from "../../../../lib/contracts";
+import { parseArticleBlocksBody, type ArticleBlock, type ArticleTranslationsMap } from "../../../../lib/contracts";
 import { rewriteInternalMediaUrls, toSameOriginMediaUrl } from "../../../../lib/media-proxy";
 
 export const dynamic = "force-dynamic";
@@ -61,6 +61,8 @@ interface PublishedArticle {
     rightsStatus: string;
     role: string;
   }>;
+  translations?: ArticleTranslationsMap;
+  hasEn?: boolean;
   _rendered?: PreRenderedArticle;
 }
 
@@ -282,6 +284,15 @@ export async function generateMetadata({
     description,
     alternates: {
       canonical,
+      ...(article.hasEn || article.translations?.en
+        ? {
+            languages: {
+              "vi-VN": canonical,
+              "en-US": `${origin}/en/bai-viet/${article.slug || slug}`,
+              "x-default": canonical,
+            },
+          }
+        : {}),
     },
     openGraph: {
       title,
@@ -730,6 +741,16 @@ export default async function ArticlePage({
                   <span className="text-xs font-mono uppercase tracking-wider text-slate-400 [html.light_&]:text-slate-600">
                     Tin tức
                   </span>
+                )}
+
+                {(article.hasEn || article.translations?.en) && (
+                  <a
+                    href={`/en/bai-viet/${article.slug || slug}`}
+                    hrefLang="en"
+                    className="text-xs font-mono font-semibold px-2.5 py-1 rounded-full border border-cyan-400/35 bg-cyan-500/10 text-cyan-300 [html.light_&]:text-cyan-800 [html.light_&]:bg-cyan-50 hover:bg-cyan-500/20 transition-colors"
+                  >
+                    Read in English
+                  </a>
                 )}
 
                 {article.isBreaking && (

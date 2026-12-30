@@ -16,6 +16,25 @@ export type ArticleStatus =
   | "corrected"
   | "retracted";
 
+export interface ArticleTranslationBlock {
+  title?: string;
+  summary?: string;
+  excerpt?: string;
+  body?: string;
+  contentMarkdown?: string;
+  contentHtml?: string;
+  rawHtml?: string;
+  metaTitle?: string;
+  metaDescription?: string;
+  takeaways?: string[];
+  faq?: Array<{ question: string; answer: string }>;
+}
+
+export interface ArticleTranslationsMap {
+  en?: ArticleTranslationBlock;
+  [locale: string]: ArticleTranslationBlock | undefined;
+}
+
 export interface PublishedArticleRecord {
   id: string;
   storyId: string;
@@ -37,6 +56,8 @@ export interface PublishedArticleRecord {
   qualityScore?: number;
   isBreaking: boolean;
   isTrending: boolean;
+  translations?: ArticleTranslationsMap;
+  hasEn?: boolean;
   updatedAt: string;
   createdAt: string;
 }

@@ -16,6 +16,11 @@ export const metadata: Metadata = {
   description: "MStudio Channel — tin tức evidence-first, biên tập có kiểm chứng.",
   alternates: {
     canonical: siteOrigin(),
+    languages: {
+      "vi-VN": siteOrigin(),
+      "en-US": `${siteOrigin()}/en`,
+      "x-default": siteOrigin(),
+    },
   },
   robots: {
     index: true,
