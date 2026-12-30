@@ -61,6 +61,8 @@ export type {
   ArticleRecord,
   ArticleSourceLink,
   ArticleStatus,
+  ArticleTranslationBlock,
+  ArticleTranslationsMap,
   PublishedArticleDetailRecord,
   PublishedArticleRecord,
 } from "./publishing.ts";
