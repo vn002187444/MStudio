@@ -105,8 +105,7 @@ export default async function EnglishArticlePage({
   const summary = cleanText(en?.summary || en?.excerpt || article.summary || "");
   const bodySource = en?.contentMarkdown || en?.body || "";
   const paragraphs = bodySource
-    .split(/
-{2,}/)
+    .split(/\n{2,}/)
     .map((p) => p.trim())
     .filter(Boolean);
   const takeaways = Array.isArray(en?.takeaways) ? en.takeaways.filter((t) => Boolean(t && t.trim())) : [];
